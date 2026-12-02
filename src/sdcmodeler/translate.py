@@ -18,6 +18,7 @@ There is no local estimate and no composed fallback: a deployment without the en
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -83,6 +84,12 @@ def plan(client: SDCStudioClient, source: str, language: str, *, project: str | 
     }
 
 
+def _quoted(value: Any, limit: int = 100) -> str:
+    """Text a modeler wrote, as a JSON string literal cut to ``limit`` characters: quoted data inside our sentence."""
+    text = str(value)
+    return json.dumps(text[:limit] + ("..." if len(text) > limit else ""), ensure_ascii=False)
+
+
 def summary(the_plan: dict[str, Any]) -> str:
     """One paragraph for the person: what is translated, reused and flagged, and what it costs."""
     src = the_plan.get("source") or {}
@@ -92,7 +99,7 @@ def summary(the_plan: dict[str, Any]) -> str:
     where = proj.get("name") or "the default project"
     if proj.get("public"):
         where += " (public)"
-    text = (f"Translate {src.get('kind', 'source')} {src.get('label') or the_plan['request']['source']} "
+    text = (f"Translate {src.get('kind', 'source')} {_quoted(src.get('label') or the_plan['request']['source'])} "
             f"({src.get('lang', '?')}) into {the_plan['language']} in {where}: "
             f"{len(the_plan['copy'])} new draft(s), {published} published translation(s) reused free"
             + (f", {drafts} of your draft(s) reused and published" if drafts else "") + "; "
@@ -101,7 +108,7 @@ def summary(the_plan: dict[str, Any]) -> str:
     text += ("Publishing is permanent." if the_plan["publish"] else "Drafts only, for review; nothing is published.")
     if the_plan["unanchored"]:
         text += (f" {len(the_plan['unanchored'])} enumeration value(s) have no definition IRI, so once translated nothing "
-                 "ties them to the original: " + ", ".join(str(u.get("value")) for u in the_plan["unanchored"][:10]) + ".")
+                 "ties them to the original: " + ", ".join(_quoted(u.get("value")) for u in the_plan["unanchored"][:10]) + ".")
     return text
 
 

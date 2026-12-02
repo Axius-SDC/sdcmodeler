@@ -21,7 +21,9 @@ jobs:
           test "$(git cat-file -t "${GITHUB_REF_NAME}")" = tag || { echo "::error::${GITHUB_REF_NAME} is not an annotated, signed tag"; exit 1; }
           gpg --batch --import .github/signing/release-signing-key.asc
           status=$(git verify-tag --raw "${GITHUB_REF_NAME}" 2>&1) || { echo "$status"; echo "::error::${GITHUB_REF_NAME} has no valid signature"; exit 1; }
-          echo "$status" | grep -Eq "^\[GNUPG:\] VALIDSIG ([0-9A-F]+ ){9}${RELEASE_KEY_FINGERPRINT}$|^\[GNUPG:\] VALIDSIG ${RELEASE_KEY_FINGERPRINT} " \
+          # VALIDSIG's last field is the primary key's fingerprint, whichever of its keys signed.
+          primary=$(echo "$status" | awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" {print $NF}')
+          test "$primary" = "${RELEASE_KEY_FINGERPRINT}" \
             || { echo "$status"; echo "::error::${GITHUB_REF_NAME} is not signed by the release key"; exit 1; }
           echo "${GITHUB_REF_NAME} is signed by ${RELEASE_KEY_FINGERPRINT}."
 

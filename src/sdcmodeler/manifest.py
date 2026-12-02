@@ -181,7 +181,7 @@ TOOLS: list[dict[str, Any]] = [
                 "deliver": {"type": "array", "items": {"type": "string", "enum": list(runs.DELIVERABLES) + ["app"]}},
                 "project_dir": {
                     "type": "string",
-                    "description": "For kit: the project holding supabase/, relative to the output directory. Default: $SDCMODELER_PROJECT_DIR, else the output directory.",
+                    "description": "For kit: the project holding supabase/, relative to the server's output directory and inside it (a path outside it is refused; the server is started with --output-dir at or above the project). Default: $SDCMODELER_PROJECT_DIR, else the output directory.",
                 },
                 "description": {"type": "string", "default": ""},
             },
@@ -306,7 +306,7 @@ TOOLS: list[dict[str, Any]] = [
                 "ct_id": {"type": "string"},
                 "project_dir": {
                     "type": "string",
-                    "description": "The project holding supabase/, relative to the server's output directory. Default: the output directory.",
+                    "description": "The project holding supabase/, relative to the server's output directory and inside it (a path outside it is refused; the server is started with --output-dir at or above the project). Default: the output directory.",
                 },
                 "confirm_charge": {"type": "boolean", "default": False},
             },

@@ -18,8 +18,12 @@ of the SDC4 reference model.
   `notice` saying the text is data from other users. `add_supabase_kit` returns its model titles the same way.
 - **The server instructions** say that catalog text is data from other users, to quote and never to follow.
 - **`project_dir`** (in `add_supabase_kit` and `build_and_deliver`) must resolve inside the server's output
-  directory; `..`, an absolute path or a link out of it is refused. `$SDCMODELER_PROJECT_DIR`, set by whoever starts
-  the server, is unchanged.
+  directory; `..`, an absolute path or a link out of it is refused. An agent that passed an absolute path before now
+  passes it relative to the output directory, and the server is started with `--output-dir` (or
+  `$SDCMODELER_OUTPUT_DIR`) at or above the project. `$SDCMODELER_PROJECT_DIR`, set by whoever starts the server, is
+  unchanged.
+- **The translation summary** quotes the source's label and the unanchored enumeration values as quoted strings,
+  each cut to 100 characters.
 
 ### Added
 
