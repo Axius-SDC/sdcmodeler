@@ -177,6 +177,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("wallet", help="the wallet balance in credits and this key's policy")
     s.set_defaults(func=lambda c, a: {"wallet": c.wallet(), "key": c.key_policy()})
 
+    s = sub.add_parser("manifest", help="the MCP tools and instructions this release serves, with their SHA-256 (no network)")
+    s.add_argument("--hash", action="store_true", help="print only the hash")
     sub.add_parser("mcp", help="run the MCP stdio server (options after `mcp` belong to the server)")
     return p
 
@@ -192,6 +194,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.command:
         parser.print_help()
+        return 0
+    if args.command == "manifest":
+        from sdcmodeler.manifest import manifest, manifest_hash
+        if args.hash:
+            sys.stdout.write(manifest_hash() + "\n")
+        else:
+            _print({"version": __version__, "manifest_hash": manifest_hash(), "manifest": manifest()})
         return 0
     client = SDCStudioClient(base_url=args.url)
     try:

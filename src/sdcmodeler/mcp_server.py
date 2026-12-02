@@ -48,12 +48,12 @@ from sdcmodeler.client import (
 from sdcmodeler import deliver as runs
 from sdcmodeler import translate as translations
 from sdcmodeler.kits import KitConflictError, write_kit
+from sdcmodeler.manifest import SERVER_NAME, TOOLS, instructions, quote_catalog, quote_item  # one source with any mirror
 from sdcmodeler.pricing import DOWNLOAD_APP_CREDITS
 
 JSONRPC_VERSION = "2.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-11-25")
 MCP_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[-1]
-SERVER_NAME = "sdcmodeler"
 SERVER_VERSION = __version__
 
 _client: SDCStudioClient | None = None
@@ -82,269 +82,6 @@ def get_client() -> SDCStudioClient:
     return _client if _client is not None else configure()
 
 
-TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "search_components",
-        "description": (
-            "Search published components by label, with optional type (xdstring, xdcount, xdquantity, "
-            "xdtemporal, cluster, party, ...) and project. With a key, the Modeler's own published "
-            "components come first, private ones included (each result says scope: mine), then the "
-            "public catalog (scope: public); without a key, the public catalog only. Reuse your own, "
-            "then the public catalog, and mint last: a published component that fits is free to "
-            "assemble; a new one costs 200 credits (100 for the draft, 100 to publish it). Returns ct_id, label, description, "
-            "component_type, project_name and reuse_ref for each result. Free."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Words from the label or description."},
-                "type": {"type": "string", "description": "Optional component type to filter by."},
-                "project": {"type": "string", "description": "Optional project name to filter by, e.g. a public library."},
-                "scope": {"type": "string", "enum": ["mine", "public"],
-                          "description": "Optional: mine (your own first, then public; needs a key) or public. Default: mine with a key."},
-                "page": {"type": "integer", "default": 1},
-                "page_size": {"type": "integer", "default": 25},
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "list_models",
-        "description": "Published data models in the public catalog, by words in the title. Free.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"query": {"type": "string", "default": ""}, "page": {"type": "integer", "default": 1},
-                           "page_size": {"type": "integer", "default": 25}},
-        },
-    },
-    {
-        "name": "get_model",
-        "description": (
-            "One published data model: title, description, project, its components, and the artifact "
-            "routes (xsd, xml, json, jsonld, html, ttl, shacl, gql, zip). The XSD is the contract every "
-            "record validates against. Free."
-        ),
-        "inputSchema": {"type": "object", "properties": {"ct_id": {"type": "string"}}, "required": ["ct_id"]},
-    },
-    {
-        "name": "estimate_model",
-        "description": (
-            "What assembling this model would reuse, mint and cost, in credits, computed before any "
-            "money moves. Takes the title and the assembly tree ({label, components: [{ct_id} to reuse "
-            "or {label, data_type} to mint], clusters: [...]}). Returns estimate_id, the reused and "
-            "minted leaves, problems in the tree, and total_credits (500 for the model, plus 200 for each "
-            "new component or cluster: 100 for its draft, 100 to publish it). Show the result to the person; build_model needs the estimate_id. With deliver "
-            "(package, app:lightweight, app:enterprise, kit), it prices the whole run for "
-            "build_and_deliver: the build plus 1,500 credits once for an application or kit, and under "
-            "run the total, what the run will publish (permanently), how it is funded (the balance, or a "
-            "reload the person allows), whether the key runs with auto-spend, and refusals. Pass that "
-            "estimate_id to build_and_deliver; build_model takes an estimate made without deliver. Free."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string"},
-                "tree": {"type": "object", "description": "The assembly tree."},
-                "publish": {"type": "boolean", "default": True,
-                            "description": "False prices a draft build (build_model with publish false): no publication charges. Same estimate_id."},
-                "deliver": {
-                    "type": "array", "items": {"type": "string", "enum": list(runs.DELIVERABLES) + ["app"]},
-                    "description": "Optional: what build_and_deliver will deliver; prices the whole run.",
-                },
-            },
-            "required": ["title", "tree"],
-        },
-    },
-    {
-        "name": "build_model",
-        "description": (
-            "Assemble and publish the model the person estimated and approved. Needs the estimate_id "
-            "from estimate_model for the same title and tree; refuses otherwise, the server refuses a stale "
-            "one too, and refuses when the estimate exceeds what the key may still spend. Spends credits: "
-            "500 for the model plus 200 per new component or cluster (100 with publish false). With every leaf existing the "
-            "model is published and its package generated at once (result has ct_id and artifacts); with "
-            "new leaves the pipeline runs and the result has a job_ct_id to poll with job_status; when the "
-            "job completes it has published and generated as asked and carries the model's links. publish "
-            "false leaves a draft for a person to review, with bench_url, the page that opens it on the Bench in "
-            "SDCStudio (on the job's result for the pipeline path); give the person that link. A 402 "
-            "means the wallet needs funding at the wallet page; report it and stop."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "estimate_id": {"type": "string"},
-                "title": {"type": "string"},
-                "tree": {"type": "object"},
-                "description": {"type": "string", "default": ""},
-                "contextual": {"type": "object", "description": "Optional contextual component references (audit, attestation, party, subject, provider, participation, protocol, workflow, acs)."},
-                "publish": {"type": "boolean", "default": True, "description": "Publish the clusters and the model (false leaves a draft for a person to review)."},
-                "generate": {"type": "boolean", "default": True, "description": "Build the package after publishing (needs publish)."},
-            },
-            "required": ["estimate_id", "title", "tree"],
-        },
-    },
-    {
-        "name": "build_and_deliver",
-        "description": (
-            "One run: assemble the model, publish it and every new component into the Modeler's private default "
-            "project, wait for the build, then deliver each item of deliver: package (into the output directory), "
-            "app:lightweight or app:enterprise (the generated application), kit (the Supabase kit, written into "
-            "project_dir). Needs the estimate_id that estimate_model returned for the same title, tree and "
-            "deliver, after the person has seen the run's total; that one approval covers the 1,500-credit "
-            "application or kit charge, so no confirm_charge. When the person created the key with auto-spend "
-            "in SDCStudio, no estimate_id is needed: the tool estimates and builds in one call and returns the "
-            "estimate in the result. Refuses before anything is built when the run cannot be paid; a 402 names "
-            "the reason (auto-reload off, unconfirmed, at its ceiling, card declined, an organization wallet). "
-            "deliver defaults to $SDCMODELER_DELIVER, else package. Once the model is published, a deliverable "
-            "that fails is reported under failed and the others still run."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "estimate_id": {"type": "string", "description": "From estimate_model with deliver; not needed with an auto-spend key."},
-                "title": {"type": "string"},
-                "tree": {"type": "object"},
-                "deliver": {"type": "array", "items": {"type": "string", "enum": list(runs.DELIVERABLES) + ["app"]}},
-                "project_dir": {
-                    "type": "string",
-                    "description": "For kit: the project holding supabase/, relative to the output directory. Default: $SDCMODELER_PROJECT_DIR, else the output directory.",
-                },
-                "description": {"type": "string", "default": ""},
-            },
-            "required": ["title", "tree"],
-        },
-    },
-    {
-        "name": "estimate_translation",
-        "description": (
-            "What translating a published model or component into another language would cost, before any money "
-            "moves; never spends, even with an auto-spend key. SDCStudio copies every component the source needs "
-            "into the target language, each keeping its link to its original, its semantic links and its "
-            "enumeration definition IRIs, and translates the human text (labels, descriptions, enumeration values, "
-            "boolean values, ordinal symbols, the model's title and description, across its data tree); the "
-            "contextual components (audit, attestation, access control, protocol, workflow, parties) and Units stay "
-            "in their original language, and links and constraints never change. The language is any BCP 47 language tag, such as es-ES, sw or zh-Hant-TW. Returns estimate_id, what is reused (existing translations: a published one is free; your own "
-            "draft in the target project is published in the run, charged for publication only), what is copied (100 "
-            "credits per draft, and 100 per component to publish it; the model's 500 covers its own), unanchored "
-            "enumeration values (no definition IRI, so nothing ties the translated value to its original: show "
-            "these to the person), the total, how it is funded, and refusals. Show the person the summary; "
-            "translate_model needs the estimate_id. Free."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "source": {"type": "string", "description": "ct_id of the published model or component."},
-                "language": {"type": "string", "description": "Any BCP 47 language tag, such as es-ES, sw or zh-Hant-TW."},
-                "project": {"type": "string", "description": "Optional target project ct_id; default: the Modeler's default project."},
-                "review": {"type": "boolean", "default": False,
-                           "description": "Drafts only, for a person to review in SDCStudio; nothing is published or charged for publication."},
-            },
-            "required": ["source", "language"],
-        },
-    },
-    {
-        "name": "translate_model",
-        "description": (
-            "Translate a published model or component into another language and publish it (review true: drafts "
-            "only). Needs the estimate_id from estimate_translation with the same source, language, project and "
-            "review, after the person has seen the total; when the person created the key with auto-spend in "
-            "SDCStudio, no estimate_id is needed and the result carries the estimate. Waits for the job. Returns "
-            "status completed (translated_ct_id, created, reused, unanchored, and a model's links), "
-            "drafts_unpublished (made and charged, publishing failed: translate again to finish, charged for "
-            "publication only), or in_flight (still running: poll job_status, never translate again). A 402 names "
-            "the reason; report it and stop."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "estimate_id": {"type": "string", "description": "From estimate_translation; not needed with an auto-spend key."},
-                "source": {"type": "string"},
-                "language": {"type": "string"},
-                "project": {"type": "string"},
-                "review": {"type": "boolean", "default": False},
-            },
-            "required": ["source", "language"],
-        },
-    },
-    {
-        "name": "job_status",
-        "description": (
-            "One job (job_ct_id from build_model, build_and_deliver or translate_model): status queued, running, completed or failed; step; "
-            "cost_credits so far; on completion the model's links (dm_ct_id, catalog_url, package_url); "
-            "on failure the reason. Poll every few seconds, backing off. Free."
-        ),
-        "inputSchema": {"type": "object", "properties": {"job_ct_id": {"type": "string"}}, "required": ["job_ct_id"]},
-    },
-    {
-        "name": "download_package",
-        "description": (
-            "Download a model's package (the ZIP: schema, XML template and JSON instance of the "
-            "Governed Data Record, JSON-LD, HTML, RDF, SHACL, GQL) into the server's output directory, "
-            "with this key: it works for a model in a private project, such as the one build_model "
-            "just made, where get_model and the public catalog do not. When the model is published "
-            "and its package not yet built, it builds it first (free, once; it needs the right to "
-            "publish the model); generate false only downloads. Free."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "ct_id": {"type": "string"},
-                "generate": {"type": "boolean", "default": True},
-            },
-            "required": ["ct_id"],
-        },
-    },
-    {
-        "name": "generate_app",
-        "description": (
-            "Generate a published model's application (lightweight or enterprise profile; a Django "
-            "stack on the model package, one example of implementing on it) and download it into the "
-            "server's output directory. The first download of a model by this user costs 1,500 "
-            "credits; later downloads of the same model are free. Needs confirm_charge true, after the "
-            "person has agreed. Prefer the model package (get_model's artifacts) when the feature "
-            "lives inside an existing application."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "ct_id": {"type": "string"},
-                "profile": {"type": "string", "enum": ["lightweight", "enterprise"], "default": "lightweight"},
-                "confirm_charge": {"type": "boolean", "default": False},
-            },
-            "required": ["ct_id"],
-        },
-    },
-    {
-        "name": "add_supabase_kit",
-        "description": (
-            "Write a published model's governed data kit into a Supabase project: typed TypeScript for the "
-            "model's records, the gate (an Edge Function that validates every record against the published "
-            "model before storing it) and the migrations. The first call writes the project base too; call "
-            "again for each further model. Components already in the project are never rewritten, and each "
-            "migration is written once, numbered after the project's latest. Then apply them with Supabase's "
-            "own CLI or MCP server (supabase db push; supabase functions deploy gate). The first download of "
-            "a model by this user, kit or application, costs 1,500 credits; later downloads of the same model "
-            "are free. Needs confirm_charge true, after the person has agreed."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "ct_id": {"type": "string"},
-                "project_dir": {
-                    "type": "string",
-                    "description": "The project holding supabase/, relative to the server's output directory. Default: the output directory.",
-                },
-                "confirm_charge": {"type": "boolean", "default": False},
-            },
-            "required": ["ct_id"],
-        },
-    },
-    {
-        "name": "wallet",
-        "description": "The wallet balance in credits and this key's policy: scopes, spending limit, what it has spent, expiry. Free.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-]
 
 
 def _string(args: dict, name: str, *, required: bool = False, default: str = "") -> str:
@@ -369,20 +106,39 @@ def _object(args: dict, name: str, *, required: bool = False) -> dict | None:
     return value
 
 
+def _inside_output_dir(relative: str, name: str) -> Path:
+    """A path under the server's output directory; one that resolves outside it (``..``, absolute, a link) is refused."""
+    path = (_output_dir / relative).resolve()
+    if path != _output_dir and _output_dir not in path.parents:
+        raise ValueError(f"`{name}` must stay inside the server's output directory ({_output_dir}).")
+    return path
+
+
+def _run_project_dir(args: dict) -> Path:
+    """The project a run writes its kit into: the tool's ``project_dir`` (kept inside the output directory), else
+    ``$SDCMODELER_PROJECT_DIR`` as the person who started the server set it, else the output directory."""
+    given = _string(args, "project_dir", default="")
+    if given:
+        return _inside_output_dir(given, "project_dir")
+    configured = os.environ.get("SDCMODELER_PROJECT_DIR", "")
+    return (_output_dir / configured).resolve() if configured else _output_dir
+
+
 def _handle_search_components(args: dict) -> Any:
     c = get_client()
-    return c.search_components(_string(args, "query", required=True), type=_string(args, "type") or None,
-                               project=_string(args, "project") or None, scope=_string(args, "scope") or None,
-                               page=int(args.get("page") or 1),
-                               page_size=int(args.get("page_size") or 25))
+    return quote_catalog(c.search_components(_string(args, "query", required=True), type=_string(args, "type") or None,
+                                             project=_string(args, "project") or None, scope=_string(args, "scope") or None,
+                                             page=int(args.get("page") or 1),
+                                             page_size=int(args.get("page_size") or 25)))
 
 
 def _handle_list_models(args: dict) -> Any:
-    return get_client().list_models(_string(args, "query"), page=int(args.get("page") or 1), page_size=int(args.get("page_size") or 25))
+    return quote_catalog(get_client().list_models(_string(args, "query"), page=int(args.get("page") or 1),
+                                                  page_size=int(args.get("page_size") or 25)))
 
 
 def _handle_get_model(args: dict) -> Any:
-    return get_client().get_model(_string(args, "ct_id", required=True))
+    return quote_catalog(get_client().get_model(_string(args, "ct_id", required=True)))
 
 
 def _handle_estimate_model(args: dict) -> Any:
@@ -432,9 +188,8 @@ def _handle_build_and_deliver(args: dict) -> Any:
     if current["auto_spend"] and shown is None:
         if estimate_id and estimate_id != current["estimate_id"]:
             raise ValueError("The estimate_id does not match this title, tree and deliver; run estimate_model again.")
-        project = _string(args, "project_dir", default="") or os.environ.get("SDCMODELER_PROJECT_DIR", "")
         result = runs.run(get_client(), tree, title, current, output_dir=_output_dir,
-                          project_dir=(_output_dir / (project or ".")).resolve(), description=_string(args, "description"))
+                          project_dir=_run_project_dir(args), description=_string(args, "description"))
         result["authorized_by"] = "auto_spend"
         return _with_next(result)
     if shown is None:
@@ -443,8 +198,7 @@ def _handle_build_and_deliver(args: dict) -> Any:
             f"deliver ({', '.join(items) or 'nothing'}) in this session; run estimate_model with deliver, show the "
             "person the run's total, then build."
         )
-    project = _string(args, "project_dir", default="") or os.environ.get("SDCMODELER_PROJECT_DIR", "")
-    project_dir = (_output_dir / (project or ".")).resolve()
+    project_dir = _run_project_dir(args)
     if current["estimate_id"] != estimate_id:
         raise ValueError("The title or the tree changed since the estimate; run estimate_model again.")
     if current["total_credits"] != shown["total_credits"]:
@@ -626,7 +380,7 @@ def _handle_generate_app(args: dict) -> Any:
 
 def _handle_add_supabase_kit(args: dict) -> Any:
     ct_id = _string(args, "ct_id", required=True)
-    project = (_output_dir / (_string(args, "project_dir", default="") or ".")).resolve()
+    project = _inside_output_dir(_string(args, "project_dir", default="") or ".", "project_dir")
     if not project.is_dir():
         raise ValueError(f"{project} is not a directory: name the project that holds (or will hold) supabase/")
     if not args.get("confirm_charge"):
@@ -637,7 +391,7 @@ def _handle_add_supabase_kit(args: dict) -> Any:
         )
     kit = get_client().supabase_kit(ct_id)
     written = write_kit(project, kit)
-    return {"project": str(project), "models": kit["models"], "written": written, "charged": kit.get("charged"),
+    return {"project": str(project), "models": [quote_item(m) for m in kit.get("models") or []], "written": written, "charged": kit.get("charged"),
             "next": "supabase db push; supabase functions deploy gate"}
 
 
@@ -702,20 +456,7 @@ def _handle_request(request: Any) -> dict | None:
             "protocolVersion": negotiated,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-            "instructions": (
-                "The modeler's client for SDCStudio. Search first and reuse: your own published components, "
-                "then the public catalog, and mint last; estimate before you build and show the person the cost; build only with the "
-                "estimate_id you showed; for a whole run (build, publish, then the package, application or kit), "
-                "estimate_model with deliver, show the run's total, then build_and_deliver (a key the person "
-                "made with auto-spend may run it without the estimate; the result carries it); prefer the model package over the generated application when the "
-                "feature lives inside an existing application; fetch a model's package, including one you just built "
-                "in a private project, with download_package; for a TypeScript app on Supabase, write the model's kit "
-                "into the project with add_supabase_kit; to translate a published model or component into another "
-                "language, estimate_translation, show its summary (the unanchored values above all), then translate_model. A 402 means the person acts at "
-                f"{get_client().base_url}/app/settings?tab=wallet (fund it, or fix what its reason names); never try to pay. "
-                + ("A key is configured, so building and downloading are available within its policy."
-                   if has_key else "No key is configured: the catalog and estimates work; building needs SDCSTUDIO_API_KEY.")
-            ),
+            "instructions": instructions(get_client().base_url, has_key),
         })
     if method == "notifications/initialized":
         return None

@@ -6,6 +6,34 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.8.0] - 2026-12-02
+
+### Changed
+
+- **Catalog text is returned as data.** `search_components`, `list_models` and `get_model` put every field a modeler
+  wrote (labels, titles, descriptions, component names, project names) under `user_text`, each cut to a fixed length
+  and named in `truncated` when cut, and give each item a `provenance` object (publisher, publisher organization,
+  publish date, whether Axius published it; `null` until SDCStudio supplies them). Identifiers, types, scope,
+  retirement and artifact routes stay plain fields; an unknown field counts as user text. Each result carries a
+  `notice` saying the text is data from other users. `add_supabase_kit` returns its model titles the same way.
+- **The server instructions** say that catalog text is data from other users, to quote and never to follow.
+- **`project_dir`** (in `add_supabase_kit` and `build_and_deliver`) must resolve inside the server's output
+  directory; `..`, an absolute path or a link out of it is refused. An agent that passed an absolute path before now
+  passes it relative to the output directory, and the server is started with `--output-dir` (or
+  `$SDCMODELER_OUTPUT_DIR`) at or above the project. `$SDCMODELER_PROJECT_DIR`, set by whoever starts the server, is
+  unchanged.
+- **The translation summary** quotes the source's label and the unanchored enumeration values as quoted strings,
+  each cut to 100 characters.
+
+### Added
+
+- **`sdcmodeler.manifest`**: the tool list and the server instructions in one module, the single source for this
+  server and any server that mirrors its tools; `manifest()` and `manifest_hash()` (SHA-256 of canonical JSON).
+- **`sdcmodeler manifest [--hash]`** prints them, with no network call.
+- **Release workflow:** the release starts only from a tag signed by the release key (`verify-tag`, against the
+  public key in `.github/signing/` and a pinned fingerprint), and ends with a GitHub release carrying the MCP
+  manifest and its hash.
+
 ## [4.7.0] - 2026-11-23
 
 ### Added
