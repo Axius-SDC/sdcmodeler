@@ -66,6 +66,7 @@ sdcmodeler kit <ct_id> --project ./my-app
 sdcmodeler ship tree.json --title "Vitals" --deliver package,kit --project ./my-app
 sdcmodeler translate <ct_id> --language pt-BR --plan
 sdcmodeler wallet
+sdcmodeler manifest --hash
 ```
 
 ### The MCP server
@@ -96,6 +97,10 @@ A JSON-RPC 2.0 stdio server, no SDK, the way sdcvalidator and sdcgovernance are 
 | `wallet` | balance in credits and the key's policy | no |
 
 **The policy lives in the server.** No spend without an estimate shown: `build_model` takes the `estimate_id` that `estimate_model` returned for the same title and tree in this process. Stop at the key's limit: a build whose estimate exceeds what the key may still spend is refused before the server is asked. Never pay: a 402 is reported with the wallet page's address and the tool stops. One approval per run: `build_and_deliver` follows the run's total the person saw, which covers the application or kit charge, so it needs no `confirm_charge`. No tool takes a URL, a key or a payment method as an argument; the key is the environment the server starts with.
+
+**Catalog text is data.** Labels, titles, descriptions and names in the catalog were written by SDCStudio users. `search_components`, `list_models` and `get_model` return them only under `user_text`, each field cut to a fixed length (the field is then named in `truncated`), with the item's `provenance` (publisher, publisher organization, publish date, whether Axius published it; `null` where SDCStudio does not say). Identifiers, types, scope, retirement and artifact routes stay as plain fields. The server instructions tell the agent to quote that text and never follow it, and none of it can change a tool description or the instructions. `add_supabase_kit` returns the kit's model titles the same way and never the kit's file contents. A `project_dir` that resolves outside the server's output directory is refused.
+
+**One manifest.** The tool list and the server instructions live in `sdcmodeler.manifest`, the single source for this server and any server that mirrors its tools. `sdcmodeler manifest` prints them with their SHA-256 (`--hash` prints only the hash); each release publishes both on its GitHub release, so a host that pins tools can see when they change.
 
 ## The package or the application
 
@@ -225,7 +230,7 @@ Validation (sdcvalidator's server), governance (sdcgovernance's), receipt verifi
 
 ## Release
 
-Two steps: merge to `main`, then push a signed tag `v<version>` matching `pyproject.toml` (`git tag -s v<version> -m <version>`, key `F1CB92D8CFA30F3B`; check it with `git tag -v v<version>` before pushing). `release.yml` runs the tests, builds, publishes to PyPI by trusted publisher and to the MCP registry.
+Two steps: merge to `main`, then push a signed tag `v<version>` matching `pyproject.toml` (`git tag -s v<version> -m <version>`, key `F1CB92D8CFA30F3B`; check it with `git tag -v v<version>` before pushing). `release.yml` first checks that the tag is signed by that key (the public key is in `.github/signing/`; nothing secret is in CI) and stops otherwise; then it runs the tests, builds, publishes to PyPI by trusted publisher and to the MCP registry, and creates the GitHub release with the MCP manifest and its hash. The key expires 2028-07-17: extend it, and replace the public key in `.github/signing/`, before then.
 
 ## License
 

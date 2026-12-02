@@ -5,9 +5,30 @@ on:
     tags: ["v*"]
 
 jobs:
+  # A release starts only from a tag signed by the release key. Signing stays local; CI holds only the
+  # public key (.github/signing/) and checks the signature against the fingerprint pinned here.
+  verify-tag:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_KEY_FINGERPRINT: CE4B0D05B3609F85DFAE0EB1F1CB92D8CFA30F3B
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag is signed by the release key
+        run: |
+          # checkout may leave a lightweight copy of the ref; fetch the tag object itself.
+          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          test "$(git cat-file -t "${GITHUB_REF_NAME}")" = tag || { echo "::error::${GITHUB_REF_NAME} is not an annotated, signed tag"; exit 1; }
+          gpg --batch --import .github/signing/release-signing-key.asc
+          status=$(git verify-tag --raw "${GITHUB_REF_NAME}" 2>&1) || { echo "$status"; echo "::error::${GITHUB_REF_NAME} has no valid signature"; exit 1; }
+          echo "$status" | grep -Eq "^\[GNUPG:\] VALIDSIG ([0-9A-F]+ ){9}${RELEASE_KEY_FINGERPRINT}$|^\[GNUPG:\] VALIDSIG ${RELEASE_KEY_FINGERPRINT} " \
+            || { echo "$status"; echo "::error::${GITHUB_REF_NAME} is not signed by the release key"; exit 1; }
+          echo "${GITHUB_REF_NAME} is signed by ${RELEASE_KEY_FINGERPRINT}."
+
   # A tag publishes irrevocably, so the suite runs first. Without this a tag
   # pushed from a branch whose tests were never run would reach PyPI anyway.
   test:
+    needs: verify-tag
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -100,3 +121,31 @@ jobs:
           done
           echo "::error::mcp-publisher publish failed after 5 attempts." >&2
           exit 1
+
+  # The MCP manifest this release serves (tools, schemas, descriptions, instructions) and its SHA-256, published on
+  # the GitHub release so a host that pins tools can see when they change. `sdcmodeler manifest` prints the same.
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Write the manifest
+        run: |
+          pip install --no-cache-dir -e .
+          sdcmodeler manifest > mcp-manifest.json
+          sdcmodeler manifest --hash > mcp-manifest.sha256
+          cat mcp-manifest.sha256
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" --verify-tag --title "sdcmodeler ${GITHUB_REF_NAME#v}" \
+            --notes "MCP manifest: $(cat mcp-manifest.sha256). See CHANGELOG.md." mcp-manifest.json mcp-manifest.sha256
