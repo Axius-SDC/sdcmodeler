@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from sdcmodeler.client import SDCStudioClient, SDCStudioError
+from sdcmodeler.client import SDCStudioClient, SDCStudioError, server_text
 from sdcmodeler.deliver import RunRefused, _funding_refusal, _problem_text, _remaining_on_key, quoted
 
 MODEL_LINKS = ("dm_ct_id", "model_url", "catalog_url", "package_url")
@@ -143,7 +143,7 @@ def run(client: SDCStudioClient, the_plan: dict[str, Any], *, timeout: float = 9
     job_ct_id = started.get("job_ct_id")
     base = {"job_ct_id": job_ct_id, "language": the_plan["language"], "plan": the_plan}
     if not job_ct_id:
-        raise RunRefused(f"The server did not start a translation job: {started!r}")
+        raise RunRefused(f"The server did not start a translation job: {server_text(started)}")
     try:
         job = client.wait_for_job(job_ct_id, timeout=timeout)
     except (TimeoutError, SDCStudioError, httpx.HTTPError) as exc:
