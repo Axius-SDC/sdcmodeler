@@ -6,6 +6,22 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.8.4] - 2026-12-03
+
+### Changed
+
+- **A field SDCStudio sets keeps only a value of its shape.** In the quoted results, a string under a field
+  SDCStudio sets stays a plain field only when it looks like what that field holds: an id or token, a route, a
+  time, an amount, or a positional path. sdcmodeler's own sentences (`summary`, `refusals`, `next`) stay plain only
+  in the fields sdcmodeler writes (a run's `plan`, `next`, `delivered`, `failed`); `job_status` and the server's
+  part of every other result get none of them. Any other string goes under `user_text`, wherever it appears. The
+  same check applies to entries in the component and value lists, where a value that is not a string, number or
+  boolean also goes under `user_text`. Without a key, the local estimate's `path` (built from the tree's labels)
+  is now under `user_text`.
+- **`generate_app` quotes the server's answer**, under `generated`, as the other tools do.
+- **Error text is quoted once.** An error from SDCStudio shows its `error`, `detail` or `message` as one quoted
+  string, not the whole body encoded twice. This applies to the message when a translation job does not start, too.
+
 ## [4.8.3] - 2026-12-03
 
 ### Changed

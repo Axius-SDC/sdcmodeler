@@ -370,7 +370,8 @@ def _handle_generate_app(args: dict) -> Any:
     c = get_client()
     generated = c.generate_app(ct_id, profile)
     path, charged = c.download_app(ct_id, _output_dir, profile)
-    return {"generated": generated, "path": str(path), "charged": charged, "profile": profile}
+    # The server's answer about the generation is quoted as data; path, charged and profile are sdcmodeler's (4.8.4).
+    return {"generated": quote_result(generated), "path": str(path), "charged": charged, "profile": profile}
 
 
 def _handle_add_supabase_kit(args: dict) -> Any:
@@ -396,8 +397,15 @@ def _handle_wallet(args: dict) -> Any:
 
 
 #: Tools whose results carry labels and values from estimates, builds and jobs, quoted as data (4.8.2).
-QUOTED_RESULTS = frozenset({"estimate_model", "build_model", "build_and_deliver", "estimate_translation",
-                            "translate_model", "job_status"})
+#: Each maps to the top-level fields sdcmodeler writes (True: the whole result is its own); the rest is the server's.
+QUOTED_RESULTS: dict[str, Any] = {
+    "estimate_model": {"run", "key_remaining_credits", "within_key_limit"},
+    "build_model": {"next", "requested"},
+    "build_and_deliver": {"delivered", "failed", "plan", "reason", "next", "authorized_by"},
+    "estimate_translation": True,
+    "translate_model": {"plan", "reason", "next", "authorized_by"},
+    "job_status": set(),
+}
 
 TOOL_HANDLERS = {
     "search_components": _handle_search_components,
@@ -472,7 +480,7 @@ def _handle_request(request: Any) -> dict | None:
         try:
             result = handler(tool_args)
             if tool_name in QUOTED_RESULTS:
-                result = quote_result(result)   # on a copy: what is stored for the next call stays as it was
+                result = quote_result(result, QUOTED_RESULTS[tool_name])   # on a copy: what is stored stays as it was
             return _jsonrpc_response(req_id, {"content": [{"type": "text", "text": json.dumps(result, default=str)}]})
         except InsufficientCredits as exc:
             if exc.reason:   # a run the server could not fund: it says why; nothing was published or charged

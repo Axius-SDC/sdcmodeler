@@ -31,6 +31,18 @@ def quoted(value: Any, limit: int = 300) -> str:
     return json.dumps(text[:limit] + ("..." if len(text) > limit else ""), ensure_ascii=False)
 
 
+def server_text(body: Any) -> str:
+    """
+    What a server body says, quoted once (4.8.4): a plain string, or the ``error``, ``detail`` or ``message`` of an
+    object, as one JSON string literal; any other body as its JSON text, quoted.
+    """
+    if isinstance(body, dict):
+        for key in ("error", "detail", "message"):
+            if isinstance(body.get(key), str) and body[key]:
+                return quoted(body[key])
+    return quoted(body if isinstance(body, str) else _short(body, 1000))
+
+
 def _server_said(body: Any, fallback: str) -> str:
     """The server's own ``error`` text, quoted (it can name a title or a component), or our fixed ``fallback`` (4.8.3)."""
     error = body.get("error") if isinstance(body, dict) else None
@@ -43,7 +55,7 @@ class SDCStudioError(Exception):
     def __init__(self, status: int, body: Any, message: str = ""):
         self.status = status
         self.body = body
-        super().__init__(message or f"SDCStudio answered {status}: {quoted(_short(body))}")
+        super().__init__(message or f"SDCStudio answered {status}: {server_text(body)}")
 
 
 class InsufficientCredits(SDCStudioError):
