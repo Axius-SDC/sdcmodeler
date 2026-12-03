@@ -25,13 +25,25 @@ DEFAULT_BASE_URL = "https://sdcstudio.axius-sdc.com"
 KEY_PREFIX_SHOWN = 12   # "sdcs_" and the first seven hex characters, as the key list shows them
 
 
+def quoted(value: Any, limit: int = 300) -> str:
+    """Server or modeler text inside our sentence, as a JSON string literal cut to ``limit`` characters (4.8.2)."""
+    text = str(value)
+    return json.dumps(text[:limit] + ("..." if len(text) > limit else ""), ensure_ascii=False)
+
+
+def _server_said(body: Any, fallback: str) -> str:
+    """The server's own ``error`` text, quoted (it can name a title or a component), or our fixed ``fallback`` (4.8.3)."""
+    error = body.get("error") if isinstance(body, dict) else None
+    return quoted(error) if error else fallback
+
+
 class SDCStudioError(Exception):
     """An SDCStudio response the client could not use; ``status`` and ``body`` carry what the server said."""
 
     def __init__(self, status: int, body: Any, message: str = ""):
         self.status = status
         self.body = body
-        super().__init__(message or f"SDCStudio answered {status}: {_short(body)}")
+        super().__init__(message or f"SDCStudio answered {status}: {quoted(_short(body))}")
 
 
 class InsufficientCredits(SDCStudioError):
@@ -51,7 +63,7 @@ class InsufficientCredits(SDCStudioError):
         self.reason = b.get("reason")
         self.shortfall_credits = b.get("shortfall_credits")
         self.wallet_url = b.get("wallet_url")
-        super().__init__(status, body, b.get("error") or "Insufficient credits.")
+        super().__init__(status, body, _server_said(b, "Insufficient credits."))
 
 
 class KeyPolicyRefused(SDCStudioError):
@@ -60,7 +72,7 @@ class KeyPolicyRefused(SDCStudioError):
     def __init__(self, status: int, body: Any):
         b = body if isinstance(body, dict) else {}
         self.error_type = b.get("error_type", "")
-        super().__init__(status, body, b.get("error") or "The API key may not make this call.")
+        super().__init__(status, body, _server_said(b, "The API key may not make this call."))
 
 
 class AssemblyRefused(SDCStudioError):
@@ -79,7 +91,7 @@ class TranslationRefused(SDCStudioError):
         b = body if isinstance(body, dict) else {}
         self.error_type = b.get("error_type", "")
         self.successor = b.get("successor")
-        super().__init__(status, body, b.get("error") or "Translation refused.")
+        super().__init__(status, body, _server_said(b, "Translation refused."))
 
 
 def _short(body: Any, n: int = 200) -> str:
@@ -319,7 +331,7 @@ class SDCStudioClient:
             payload["generate"] = False
         resp = self._http.post("/api/v1/dmgen/assemble/", json=payload)
         if resp.status_code == 409:
-            raise AssemblyRefused(409, _body(resp), (_body(resp) or {}).get("error", "Assembly refused.") if isinstance(_body(resp), dict) else "Assembly refused.")
+            raise AssemblyRefused(409, _body(resp), _server_said(_body(resp), "Assembly refused."))
         self._raise(resp)
         data = _body(resp)
         data = dict(data) if isinstance(data, dict) else {"result": data}
