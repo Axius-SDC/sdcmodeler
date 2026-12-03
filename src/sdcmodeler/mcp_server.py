@@ -30,9 +30,13 @@ production service by default). The key never travels through a tool argument.
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import sys
+import threading
+from collections import OrderedDict
+from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any
 
@@ -61,12 +65,72 @@ MCP_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[-1]
 SERVER_VERSION = __version__
 
 _client: SDCStudioClient | None = None
-#: estimate_id -> the estimate, for this process: a build must follow an estimate the person saw.
-_estimates: dict[str, dict[str, Any]] = {}
-#: (estimate_id, deliverables) -> the run's plan, for this process: build_and_deliver follows the total the person saw.
-_plans: dict[tuple[str, tuple[str, ...]], dict[str, Any]] = {}
-#: estimate_id -> the translation's plan, for this process: translate_model follows the total the person saw.
-_translations: dict[str, dict[str, Any]] = {}
+#: Over HTTP (4.9.0) each request carries its own key: the client bound for this request, and which key's
+#: estimates it may build on. Over stdio both stay unset and the process's client and one set of stores serve.
+_request_client: contextvars.ContextVar[SDCStudioClient | None] = contextvars.ContextVar("sdcmodeler_client", default=None)
+_request_key_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("sdcmodeler_key_id", default=None)
+#: True while the HTTP transport serves: then no call runs without a request's own key (the environment's is never used).
+_http_mode = False
+#: How long a run waits for its job before answering in_flight (shorter over HTTP, where callers time out).
+_wait_timeout = 900.0
+
+
+class _PerKeyStore(MutableMapping):
+    """
+    A store of what a person was shown, kept apart per API key (over stdio there is one): a build or translation
+    follows only an estimate made with the same key. Bounded: the oldest keys and entries are dropped first.
+    """
+
+    MAX_KEYS = 64
+    MAX_ENTRIES = 200
+
+    def __init__(self) -> None:
+        self._by_key: OrderedDict[str | None, OrderedDict] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def _bucket(self) -> OrderedDict:
+        key_id = _request_key_id.get()
+        with self._lock:
+            bucket = self._by_key.get(key_id)
+            if bucket is None:
+                bucket = self._by_key[key_id] = OrderedDict()
+                while len(self._by_key) > self.MAX_KEYS:
+                    self._by_key.popitem(last=False)
+            else:
+                self._by_key.move_to_end(key_id)
+            return bucket
+
+    def __getitem__(self, k):
+        return self._bucket()[k]
+
+    def __setitem__(self, k, v):
+        bucket = self._bucket()
+        with self._lock:
+            bucket[k] = v
+            bucket.move_to_end(k)
+            while len(bucket) > self.MAX_ENTRIES:
+                bucket.popitem(last=False)
+
+    def __delitem__(self, k):
+        del self._bucket()[k]
+
+    def __iter__(self):
+        return iter(list(self._bucket()))
+
+    def __len__(self):
+        return len(self._bucket())
+
+    def clear(self) -> None:
+        with self._lock:
+            self._by_key.clear()
+
+
+#: estimate_id -> the estimate: a build must follow an estimate the person saw (per key).
+_estimates = _PerKeyStore()
+#: (estimate_id, deliverables) -> the run's plan: build_and_deliver follows the total the person saw (per key).
+_plans = _PerKeyStore()
+#: estimate_id -> the translation's plan: translate_model follows the total the person saw (per key).
+_translations = _PerKeyStore()
 _output_dir: Path = Path(os.environ.get("SDCMODELER_OUTPUT_DIR", ".")).resolve()
 
 
@@ -83,6 +147,11 @@ def configure(client: SDCStudioClient | None = None, output_dir: str | Path | No
 
 
 def get_client() -> SDCStudioClient:
+    bound = _request_client.get()
+    if bound is not None:
+        return bound
+    if _http_mode:   # never the environment's key for an HTTP caller
+        raise RuntimeError("No API key is bound to this request.")
     return _client if _client is not None else configure()
 
 
@@ -193,7 +262,8 @@ def _handle_build_and_deliver(args: dict) -> Any:
         if estimate_id and estimate_id != current["estimate_id"]:
             raise ValueError("The estimate_id does not match this title, tree and deliver; run estimate_model again.")
         result = runs.run(get_client(), tree, title, current, output_dir=_output_dir,
-                          project_dir=_run_project_dir(args), description=_string(args, "description"))
+                          project_dir=_run_project_dir(args), description=_string(args, "description"),
+                          timeout=_wait_timeout)
         result["authorized_by"] = "auto_spend"
         return _with_next(result)
     if shown is None:
@@ -211,7 +281,7 @@ def _handle_build_and_deliver(args: dict) -> Any:
             "show them the new estimate."
         )
     result = runs.run(get_client(), tree, title, current, output_dir=_output_dir, project_dir=project_dir,
-                      description=_string(args, "description"))
+                      description=_string(args, "description"), timeout=_wait_timeout)
     result["authorized_by"] = "estimate_shown"
     return _with_next(result)
 
@@ -318,7 +388,7 @@ def _handle_translate_model(args: dict) -> Any:
     if current["auto_spend"] and shown is None:
         if estimate_id and estimate_id != current["estimate_id"]:
             raise ValueError("The estimate_id does not match this source, language, project and review; run estimate_translation again.")
-        result = translations.run(get_client(), current)
+        result = translations.run(get_client(), current, timeout=_wait_timeout)
         result["authorized_by"] = "auto_spend"
     else:
         if shown is None:
@@ -331,7 +401,7 @@ def _handle_translate_model(args: dict) -> Any:
         if current["total_credits"] != shown["total_credits"]:
             raise ValueError(f"The translation now costs {current['total_credits']} credits, not the {shown['total_credits']} "
                              "the person saw; show them the new estimate.")
-        result = translations.run(get_client(), current)
+        result = translations.run(get_client(), current, timeout=_wait_timeout)
         result["authorized_by"] = "estimate_shown"
     result["plan"] = _shown(result["plan"])
     return result
@@ -531,18 +601,61 @@ def run_stdio() -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Entry point of ``sdcmodeler mcp``: start the stdio server with the environment's key and URL."""
+    """
+    Entry point of ``sdcmodeler mcp``: the stdio server with the environment's key and URL, or with ``--http`` the
+    Streamable HTTP server, locked down by default (127.0.0.1, each caller's own key, Origin checked; 4.9.0).
+    """
     import argparse
 
-    parser = argparse.ArgumentParser(prog="sdcmodeler mcp", description="MCP stdio server over the SDCStudio client.")
+    parser = argparse.ArgumentParser(prog="sdcmodeler mcp", description="MCP server over the SDCStudio client (stdio, or --http).")
     parser.add_argument("--url", default=None, help="SDCStudio base URL (default: $SDCSTUDIO_URL or the production service).")
     parser.add_argument("--output-dir", default=None, help="Where downloads land (default: $SDCMODELER_OUTPUT_DIR or the current directory).")
+    http = parser.add_argument_group("HTTP transport")
+    http.add_argument("--http", action="store_true",
+                      help="serve MCP over Streamable HTTP at /mcp instead of stdio; every request carries its caller's API key")
+    http.add_argument("--host", default=None, help="address to listen on (default 127.0.0.1; any other address needs --expose)")
+    http.add_argument("--port", type=int, default=None, help="port (default 8765)")
+    http.add_argument("--allow-origin", action="append", default=[], metavar="ORIGIN",
+                      help="a browser origin allowed to call the server, exactly (https://app.example.com); repeatable; none by default")
+    http.add_argument("--expose", action="store_true",
+                      help="allow listening on a non-loopback address; plain HTTP, so put a TLS proxy in front")
+    http.add_argument("--wait-seconds", type=float, default=None,
+                      help="how long a run waits for its job before answering in_flight (default 15 over HTTP)")
     args = parser.parse_args(argv)
-    configure(SDCStudioClient(base_url=args.url), output_dir=args.output_dir)
-    if sys.stdin.isatty():
-        sys.stderr.write("sdcmodeler mcp: reading JSON-RPC 2.0 on stdin (Ctrl-D to stop)\n")
-        sys.stderr.flush()
-    run_stdio()
+    if not args.http:
+        if args.host or args.port or args.allow_origin or args.expose or args.wait_seconds is not None:
+            parser.error("--host, --port, --allow-origin, --expose and --wait-seconds need --http")
+        configure(SDCStudioClient(base_url=args.url), output_dir=args.output_dir)
+        if sys.stdin.isatty():
+            sys.stderr.write("sdcmodeler mcp: reading JSON-RPC 2.0 on stdin (Ctrl-D to stop)\n")
+            sys.stderr.flush()
+        run_stdio()
+        return
+
+    from sdcmodeler import http_server
+
+    if args.output_dir is not None:
+        configure(SDCStudioClient(base_url=args.url, api_key=""), output_dir=args.output_dir)
+    try:
+        httpd = http_server.serve(args.host or http_server.DEFAULT_HOST,
+                                  http_server.DEFAULT_PORT if args.port is None else args.port,
+                                  allow_origins=args.allow_origin, expose=args.expose, base_url=args.url,
+                                  wait_seconds=http_server.DEFAULT_WAIT_SECONDS if args.wait_seconds is None else args.wait_seconds)
+    except http_server.ConfigError as exc:
+        parser.error(str(exc))
+    except OSError as exc:   # the port is taken, or the address is not this machine's
+        parser.error(f"cannot listen on {args.host or http_server.DEFAULT_HOST}: {exc.strerror or exc}")
+    host, port = httpd.server_address[:2]
+    if os.environ.get("SDCSTUDIO_API_KEY"):
+        sys.stderr.write("sdcmodeler mcp --http: SDCSTUDIO_API_KEY is ignored; each request carries its caller's key\n")
+    sys.stderr.write(f"sdcmodeler mcp --http: serving http://{host}:{port}{http_server.ENDPOINT} (Ctrl-C to stop)\n")
+    sys.stderr.flush()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
 
 
 if __name__ == "__main__":
