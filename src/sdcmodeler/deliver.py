@@ -22,14 +22,13 @@ The deliverables come from the caller, or from ``SDCMODELER_DELIVER`` (comma-sep
 """
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from sdcmodeler.client import SDCStudioClient, SDCStudioError
+from sdcmodeler.client import SDCStudioClient, SDCStudioError, quoted
 from sdcmodeler.kits import write_kit
 from sdcmodeler.pricing import CHARGED_DELIVERABLES as CHARGED
 from sdcmodeler.pricing import DOWNLOAD_APP_CREDITS
@@ -119,12 +118,6 @@ def _balance(client: SDCStudioClient, estimate: dict[str, Any]) -> int | None:
         return int(client.wallet().get("balance_credits"))
     except (SDCStudioError, TypeError, ValueError):
         return None
-
-
-def quoted(value: Any, limit: int = 300) -> str:
-    """Server or modeler text inside our sentence, as a JSON string literal cut to ``limit`` characters (4.8.2)."""
-    text = str(value)
-    return json.dumps(text[:limit] + ("..." if len(text) > limit else ""), ensure_ascii=False)
 
 
 def _problem_text(problem: Any) -> str:

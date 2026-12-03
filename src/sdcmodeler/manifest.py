@@ -417,11 +417,19 @@ ENTRY_FIELDS = frozenset({
     "ct_id", "ctId", "source_ct_id", "type", "data_type", "component_type", "cluster", "published", "scope",
     "retired", "superseded_by", "lang", "path", "kind",
 })
-#: Fields elsewhere in a result that hold text a user wrote, when they are strings.
-TEXT_FIELDS = frozenset({
-    "label", "title", "name", "description", "about", "value", "project_name", "retired_reason", "publisher",
-    "publisher_organization", "reason", "error", "finalize_error",
-})
+#: Fields elsewhere in a result whose string values SDCStudio or sdcmodeler set (ids, states, routes, money, positional
+#: paths, sdcmodeler's own sentences): passed through. Any other string, known or not, counts as user text (4.8.3).
+RESULT_FIELDS = frozenset({
+    "ct_id", "ctId", "identifier", "source_ct_id", "dm_ct_id", "data_source_ct_id", "translated_ct_id", "job_ct_id",
+    "task_id", "estimate_id", "superseded_by", "successor", "type", "kind", "data_type", "component_type", "mode",
+    "status", "step", "item", "scope", "scopes", "language", "lang", "source", "project", "created", "updated",
+    "retired_at", "published_at", "url", "job_url", "model_url", "bench_url", "catalog_url", "package_url", "download",
+    "path", "deliver", "error_type", "blocked_reason", "amount_usd", "monthly_max_usd", "remaining_this_month_usd",
+    "reload_total_usd", "total_usd", "estimated_cost", "infer", "hold", "generator", "publishes_into", "authorized_by",
+    "refusals", "summary", "next", "problems",
+}) | STRUCTURAL_FIELDS
+#: Fields passed through whole: a model's artifact routes.
+PASSED_WHOLE = frozenset({"artifacts"})
 #: Fields of a result that sdcmodeler itself writes (local files, its own sentences): passed through unwalked.
 OWN_FIELDS = frozenset({"delivered", "failed", "next", "reason", "summary", "refusals", "notice"})
 
@@ -453,32 +461,50 @@ def _quote_walk(value: Any, top: bool) -> Any:
     out: dict[str, Any] = {}
     user_text: dict[str, Any] = {}
     truncated: list[str] = []
+    gather = any(field in value for field in PROVENANCE_FIELDS)   # a published model, as get_model gives it
+    provenance: dict[str, Any] = {}
     for field, item in value.items():
-        if top and field in OWN_FIELDS:
+        if (top and field in OWN_FIELDS) or field in PASSED_WHOLE:
             out[field] = item
+        elif gather and field in PROVENANCE_FIELDS:
+            provenance[field], cut = _limit(field, item)
+            if cut:
+                truncated.append(field)
         elif field in ENTRY_LISTS and isinstance(item, list):
             out[field] = [_quote_entry(e) for e in item]
-        elif field in TEXT_FIELDS and isinstance(item, str):
+        elif field == "user_text":
+            user_text.update(item if isinstance(item, dict) else {"user_text": item})
+        elif isinstance(item, dict) or (isinstance(item, list) and not _has_bare_string(item)):
+            out[field] = _quote_walk(item, False)
+        elif isinstance(item, list) and field in RESULT_FIELDS and all(isinstance(v, str) for v in item):
+            out[field] = item
+        elif item is None or isinstance(item, (bool, int, float)) or field in RESULT_FIELDS:
+            out[field] = item
+        else:   # a string, or a list holding one, under a field we do not know as SDCStudio's: user text
             user_text[field], cut = _limit(field, item)
             if cut:
                 truncated.append(field)
-        elif field == "user_text":
-            user_text.update(item if isinstance(item, dict) else {"user_text": item})
-        else:
-            out[field] = _quote_walk(item, False)
     if user_text:
         out["user_text"] = user_text
     if truncated:
         out["truncated"] = sorted(truncated)
+    if gather:
+        out["provenance"] = {f: provenance.get(f) for f in PROVENANCE_FIELDS}
     return out
+
+
+def _has_bare_string(items: list) -> bool:
+    """Whether a list holds a string outside any object, at any depth of nested lists."""
+    return any(isinstance(v, str) or (isinstance(v, list) and _has_bare_string(v)) for v in items)
 
 
 def quote_result(result: Any) -> Any:
     """
     An estimate, plan, build or job result with the text users wrote moved under ``user_text``, on a copy: the
     entries of its reuse, mint, copy, unanchored, created and reused lists keep only the fields SDCStudio sets, and
-    labels, titles, names, descriptions, values, reasons and errors anywhere else go under ``user_text`` of the object
-    that held them (the keys SDCStudio 4.30.1 returns; paths are positional, never built from labels). sdcmodeler's own fields (delivered files, failures, next steps, the summary) stay where they are.
+    anywhere else a string goes under ``user_text`` of the object that held it unless its field is one SDCStudio or
+    sdcmodeler sets (``RESULT_FIELDS``: the keys SDCStudio 4.30.1 returns; paths are positional, never built from
+    labels). A published model's provenance is gathered under ``provenance``, as ``get_model`` gives it. sdcmodeler's own fields (delivered files, failures, next steps, the summary) stay where they are.
     """
     if not isinstance(result, dict):
         return result
