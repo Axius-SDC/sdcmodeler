@@ -6,6 +6,19 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.8.5] - 2026-12-03
+
+### Changed
+
+- **Catalog fields keep only values of their shape.** `search_components`, `list_models`, `get_model` and the
+  model titles `add_supabase_kit` returns now check the fields SDCStudio sets (ids, types, times, artifact routes)
+  the same way the other results do. A value of the wrong shape goes under `user_text`.
+- **A route is a path on the deployment.** A route stays plain only when it is a path from the deployment's root,
+  or that path on the deployment's own base URL. A route to any other host, or one starting `//`, goes under
+  `user_text`. The wallet page named in a 402 is used only when it is such a path.
+- **Server codes in error messages are tokens or quoted.** The reason a run was not funded, an error type and a
+  translation's successor appear as they are when they are plain codes, and as quoted strings otherwise.
+
 ## [4.8.4] - 2026-12-03
 
 ### Changed

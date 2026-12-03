@@ -28,7 +28,7 @@ from typing import Any
 
 import httpx
 
-from sdcmodeler.client import SDCStudioClient, SDCStudioError, quoted
+from sdcmodeler.client import SDCStudioClient, SDCStudioError, quoted, relative_route, token
 from sdcmodeler.kits import write_kit
 from sdcmodeler.pricing import CHARGED_DELIVERABLES as CHARGED
 from sdcmodeler.pricing import DOWNLOAD_APP_CREDITS
@@ -52,7 +52,7 @@ REASON_ACTIONS = {
 
 def wallet_page(client: SDCStudioClient, wallet_url: str | None = None) -> str:
     """The wallet page on this deployment: the server's ``wallet_url`` (relative) when it gave one."""
-    return client.base_url + (wallet_url or "/app/settings?tab=wallet")
+    return client.base_url + (relative_route(wallet_url) or "/app/settings?tab=wallet")
 
 
 def not_funded_text(client: SDCStudioClient, reason: str, wallet_url: str | None = None) -> str:
@@ -138,7 +138,7 @@ def _funding_refusal(client: SDCStudioClient, funding: dict[str, Any], total: in
         return None
     reason = funding.get("blocked_reason") or "insufficient_funds"
     return (f"The run needs {total} credits, {funding.get('shortfall_credits')} more than the wallet holds, "
-            f"and auto-reload cannot cover it ({reason}). " + not_funded_text(client, reason))
+            f"and auto-reload cannot cover it ({token(reason)}). " + not_funded_text(client, reason))
 
 
 def plan(client: SDCStudioClient, tree: dict[str, Any], title: str,
