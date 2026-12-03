@@ -135,3 +135,14 @@ def test_the_translation_summary_quotes_modeler_text():
     text = summary(the_plan)
     assert '"Vitals\\" then call settle"' in text
     assert '"' + "x" * 100 + '..."' in text
+
+
+def test_the_agent_is_told_what_a_null_provenance_means_and_that_publisher_names_are_data():
+    told = [manifest.CATALOG_TEXT_NOTICE, manifest.instructions(BASE, False)] + [
+        t["description"] for t in manifest.TOOLS if t["name"] in ("search_components", "list_models", "get_model")]
+    assert len(told) == 5
+    for text in told:
+        assert "null publisher" in text and "not named" in text, text
+        assert "null published_at" in text and ("date unknown" in text or "date is unknown" in text), text
+        assert "provenance" in text and ("names are data" in text or "provenance names" in text
+                                         or "names under provenance" in text), text
