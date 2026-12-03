@@ -24,7 +24,7 @@ from typing import Any
 import httpx
 
 from sdcmodeler.client import SDCStudioClient, SDCStudioError
-from sdcmodeler.deliver import RunRefused, _funding_refusal, _problem_text, _remaining_on_key
+from sdcmodeler.deliver import RunRefused, _funding_refusal, _problem_text, _remaining_on_key, quoted
 
 MODEL_LINKS = ("dm_ct_id", "model_url", "catalog_url", "package_url")
 
@@ -96,7 +96,7 @@ def summary(the_plan: dict[str, Any]) -> str:
     proj = the_plan.get("project") or {}
     published = sum(1 for r in the_plan["reuse"] if r.get("published", True))
     drafts = len(the_plan["reuse"]) - published
-    where = proj.get("name") or "the default project"
+    where = f"project {_quoted(proj['name'])}" if proj.get("name") else "the default project"
     if proj.get("public"):
         where += " (public)"
     text = (f"Translate {src.get('kind', 'source')} {_quoted(src.get('label') or the_plan['request']['source'])} "
@@ -167,10 +167,12 @@ def run(client: SDCStudioClient, the_plan: dict[str, Any], *, timeout: float = 9
         return out
     if result.get("translated_ct_id") or result.get("created"):
         out["status"] = "drafts_unpublished"
-        out["reason"] = result.get("finalize_error") or job.get("error") or "publishing failed"
+        failure = result.get("finalize_error") or job.get("error")
+        out["reason"] = quoted(failure) if failure else "publishing failed"
         out["next"] = ("The translation was made and charged; publishing failed and the drafts stay in the project. "
                        "Translate again to finish (the drafts are reused, charged for publication only), or the person "
                        "publishes them in the app.")
         return out
-    raise RunRefused(f"The translation failed ({job.get('error') or result.get('error') or 'no reason given'}); "
+    failure = job.get("error") or result.get("error")
+    raise RunRefused(f"The translation failed ({quoted(failure) if failure else 'no reason given'}); "
                      "nothing was created and the hold was released.")
