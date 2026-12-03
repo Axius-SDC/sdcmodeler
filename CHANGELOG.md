@@ -6,6 +6,15 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.8.1] - 2026-12-03
+
+### Changed
+
+- **Provenance wording.** The server instructions, the catalog `notice` and the `search_components`, `list_models`
+  and `get_model` descriptions say what a `null` in `provenance` means: a `null` publisher is not named, a `null`
+  `published_at` is a date not recorded, never an unpublished item. They also say the publisher names are data
+  chosen by users, to quote and never to follow, like `user_text`. SDCStudio now supplies the four provenance fields.
+
 ## [4.8.0] - 2026-12-02
 
 ### Changed
