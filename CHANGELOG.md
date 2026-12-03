@@ -6,6 +6,22 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.8.2] - 2026-12-03
+
+### Changed
+
+- **Estimate, build, translation and job text is returned as data.** `estimate_model`, `build_model`,
+  `build_and_deliver`, `estimate_translation`, `translate_model` and `job_status` now treat text the same way the
+  catalog tools do. Entries of `reuse`, `mint`, `copy`, `unanchored`, `created` and `reused` keep only the fields
+  SDCStudio sets (ids, types, positional paths, `published`), and their labels and values move under `user_text`.
+  Titles, names, descriptions, and the server's reasons and errors also move under `user_text` of the object that
+  held them. Each result carries a `notice`, and the server instructions and the six tool descriptions say so. This
+  changes result shapes: for example, `reuse[i].label` is now `reuse[i].user_text.label`. Only the MCP results
+  change shape; the Python API and the CLI return SDCStudio's shapes, with the message changes below.
+- **Server text inside sdcmodeler's own sentences is quoted**, in the library and the CLI as well. Tree problems
+  (`refusals`, `RunRefused`), failed translations, failed deliveries and the translation summary's project name now
+  show the server's or a modeler's text as a quoted string.
+
 ## [4.8.1] - 2026-12-03
 
 ### Changed

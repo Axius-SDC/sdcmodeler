@@ -22,6 +22,7 @@ The deliverables come from the caller, or from ``SDCMODELER_DELIVER`` (comma-sep
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -120,11 +121,19 @@ def _balance(client: SDCStudioClient, estimate: dict[str, Any]) -> int | None:
         return None
 
 
+def quoted(value: Any, limit: int = 300) -> str:
+    """Server or modeler text inside our sentence, as a JSON string literal cut to ``limit`` characters (4.8.2)."""
+    text = str(value)
+    return json.dumps(text[:limit] + ("..." if len(text) > limit else ""), ensure_ascii=False)
+
+
 def _problem_text(problem: Any) -> str:
+    """A server problem is ``{path, ct_id?, reason}``; its reason can quote what a user wrote, so it is quoted."""
     if isinstance(problem, dict):
         ct_id = f" ({problem['ct_id']})" if problem.get("ct_id") else ""
-        return f"{problem.get('path', '')}{ct_id}: {problem.get('reason', '')}".strip(": ")
-    return str(problem)
+        reason = quoted(problem["reason"]) if problem.get("reason") else ""
+        return f"{problem.get('path', '')}{ct_id}: {reason}".strip(": ")
+    return str(problem)   # the local walk's own sentence about the caller's tree
 
 
 def _funding_refusal(client: SDCStudioClient, funding: dict[str, Any], total: int) -> str | None:
@@ -279,7 +288,7 @@ def run(client: SDCStudioClient, tree: dict[str, Any], title: str, the_plan: dic
     if not ct_id or published is False:
         # Nothing to deliver from. A failed job that named a published model goes on below: its
         # deliveries are what failed, and saying "nothing was delivered" would invite a rebuild.
-        reason = job.get("error") or job.get("status") or "the build named no published model"
+        reason = quoted(job["error"]) if job.get("error") else (job.get("status") or "the build named no published model")
         raise RunRefused(f"The build did not publish a model ({reason}); nothing was delivered.")
     out: dict[str, Any] = {"ct_id": ct_id, "mode": the_plan.get("mode"), "build": build, "delivered": {},
                            "failed": {}, "plan": the_plan}
@@ -291,7 +300,8 @@ def run(client: SDCStudioClient, tree: dict[str, Any], title: str, the_plan: dic
         for item in the_plan["deliver"]:
             entry = by_item.get(item)
             if entry is None:
-                out["failed"][item] = (job.get("result") or {}).get("finalize_error") or "the server did not deliver it"
+                finalize_error = (job.get("result") or {}).get("finalize_error")
+                out["failed"][item] = quoted(finalize_error) if finalize_error else "the server did not deliver it"
             elif entry.get("status") != "ready":
                 out["failed"][item] = entry.get("error") or "not delivered"
             else:

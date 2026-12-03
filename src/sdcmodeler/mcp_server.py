@@ -46,9 +46,12 @@ from sdcmodeler.client import (
     TranslationRefused,
 )
 from sdcmodeler import deliver as runs
+from sdcmodeler.deliver import _problem_text
 from sdcmodeler import translate as translations
 from sdcmodeler.kits import KitConflictError, write_kit
-from sdcmodeler.manifest import SERVER_NAME, TOOLS, instructions, quote_catalog, quote_item  # one source with any mirror
+from sdcmodeler.manifest import (  # one source with any mirror
+    SERVER_NAME, TOOLS, instructions, quote_catalog, quote_item, quote_result,
+)
 from sdcmodeler.pricing import DOWNLOAD_APP_CREDITS
 
 JSONRPC_VERSION = "2.0"
@@ -232,14 +235,6 @@ def _policy_or_none() -> dict | None:
         return None
 
 
-def _problem_text(problem: Any) -> str:
-    """A problem from the server's estimate is ``{path, ct_id?, reason}``; one from the local walk is a string (4.3.1)."""
-    if isinstance(problem, dict):
-        ct_id = f" ({problem['ct_id']})" if problem.get("ct_id") else ""
-        return f"{problem.get('path', '')}{ct_id}: {problem.get('reason', '')}".strip(": ")
-    return str(problem)
-
-
 def _handle_build_model(args: dict) -> Any:
     estimate_id = _string(args, "estimate_id", required=True)
     title = _string(args, "title", required=True)
@@ -400,6 +395,10 @@ def _handle_wallet(args: dict) -> Any:
     return {"wallet": c.wallet(), "key": c.key_policy()}
 
 
+#: Tools whose results carry labels and values from estimates, builds and jobs, quoted as data (4.8.2).
+QUOTED_RESULTS = frozenset({"estimate_model", "build_model", "build_and_deliver", "estimate_translation",
+                            "translate_model", "job_status"})
+
 TOOL_HANDLERS = {
     "search_components": _handle_search_components,
     "list_models": _handle_list_models,
@@ -472,6 +471,8 @@ def _handle_request(request: Any) -> dict | None:
             return _jsonrpc_error(req_id, -32601, f"Unknown tool: {tool_name}")
         try:
             result = handler(tool_args)
+            if tool_name in QUOTED_RESULTS:
+                result = quote_result(result)   # on a copy: what is stored for the next call stays as it was
             return _jsonrpc_response(req_id, {"content": [{"type": "text", "text": json.dumps(result, default=str)}]})
         except InsufficientCredits as exc:
             if exc.reason:   # a run the server could not fund: it says why; nothing was published or charged

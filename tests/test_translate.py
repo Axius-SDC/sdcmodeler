@@ -209,7 +209,7 @@ def test_a_same_language_source_answers_problems_without_an_id_and_is_refused(fa
         "problems": [{"reason": "The source is already in en-US.", "error_type": "same_language"}],
         "error": "The source is already in en-US.", "error_type": "same_language"})
     p = translations.plan(c, SRC, "en-US")
-    assert p["estimate_id"] is None and p["refusals"] == ["The source is already in en-US."]
+    assert p["estimate_id"] is None and p["refusals"] == ['"The source is already in en-US."']
     monkeypatch.setattr("sdcmodeler.cli.SDCStudioClient", lambda base_url=None: c)
     assert main(["translate", SRC, "--language", "en-US", "--yes"]) == 1
     assert "already in en-US" in capsys.readouterr().err and not posts(fake, "/api/v1/dmgen/translate/")
