@@ -6,6 +6,20 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.8.3] - 2026-12-03
+
+### Changed
+
+- **Unknown text in results counts as user text.** In the results of the six tools quoted since 4.8.2, a string
+  outside the component and value lists stays a plain field only when its field is one SDCStudio or sdcmodeler
+  sets: ids, states, routes, money, positional paths, and sdcmodeler's own sentences. Any other string, including
+  one a later SDCStudio adds, goes under `user_text`.
+- **A model reused by a build carries its `provenance`.** `build_model` and `build_and_deliver` gather the
+  publisher fields of the reused model under `provenance`, as `get_model` does.
+- **Error text from SDCStudio is quoted.** When SDCStudio answers with an error (a retired component, a title
+  already taken, a refused translation, a key or wallet refusal, any other failed call), the server's text appears
+  in sdcmodeler's message as a quoted string. This applies in the library, the CLI and MCP tool errors.
+
 ## [4.8.2] - 2026-12-03
 
 ### Changed
