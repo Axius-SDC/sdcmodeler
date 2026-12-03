@@ -6,6 +6,25 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.9.0] - 2026-12-03
+
+### Added
+
+- **`sdcmodeler mcp --http`**: the same MCP tools over the Streamable HTTP transport (MCP 2025-11-25) at `/mcp`,
+  locked down by default.
+  - It listens on 127.0.0.1. Listening on any other address needs `--expose`; the server speaks plain HTTP, so put a
+    TLS proxy in front of it.
+  - Every request carries its caller's SDCStudio API key (`Authorization: Token sdcs_...` or `Bearer sdcs_...`), and
+    a request without one gets 401. The key is passed to SDCStudio for that request only, and the environment's key
+    is never used. A build or translation follows only an estimate made with the same key.
+  - A request whose `Origin` is not listed with `--allow-origin` gets 403. No origin is listed by default, and `*`
+    is refused. CORS headers go only to a listed origin. On 127.0.0.1 the `Host` header must name the loopback
+    address.
+  - Each request gets one JSON answer: notifications get 202, `GET` gets 405, an unsupported `MCP-Protocol-Version`
+    gets 400, and batches are refused. A run waits up to 15 seconds for its job (`--wait-seconds`), then answers
+    `in_flight`.
+- Over stdio nothing changes: `sdcmodeler mcp` is still the default, with the environment's key.
+
 ## [4.8.5] - 2026-12-03
 
 ### Changed
