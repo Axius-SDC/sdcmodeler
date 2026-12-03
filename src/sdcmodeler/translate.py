@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from sdcmodeler.client import SDCStudioClient, SDCStudioError, server_text
+from sdcmodeler.client import SDCStudioClient, SDCStudioError, server_text, token
 from sdcmodeler.deliver import RunRefused, _funding_refusal, _problem_text, _remaining_on_key, quoted
 
 MODEL_LINKS = ("dm_ct_id", "model_url", "catalog_url", "package_url")
@@ -48,7 +48,7 @@ def plan(client: SDCStudioClient, source: str, language: str, *, project: str | 
         raise RunRefused("Translating needs SDCSTUDIO_API_KEY.")
     estimate = client.translate_estimate(source.strip(), language.strip(), project=project or None, publish=publish)
     total = int(estimate.get("total_credits") or 0)
-    refusals = [f"{_problem_text(p)}" + (f" Translate its successor {p['successor']} instead." if isinstance(p, dict) and p.get("successor") else "")
+    refusals = [f"{_problem_text(p)}" + (f" Translate its successor {token(p['successor'])} instead." if isinstance(p, dict) and p.get("successor") else "")
                 for p in estimate.get("problems") or []]
     remaining = _remaining_on_key(client, estimate)
     if estimate.get("within_key_limit") is False or (remaining is not None and total > remaining):

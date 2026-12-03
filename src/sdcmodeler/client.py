@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,21 @@ def server_text(body: Any) -> str:
             if isinstance(body.get(key), str) and body[key]:
                 return quoted(body[key])
     return quoted(body if isinstance(body, str) else _short(body, 1000))
+
+
+_TOKEN = re.compile(r"[A-Za-z0-9_.:@+-]{1,128}")
+_RELATIVE_ROUTE = re.compile(r"/(?!/)[^\s\"<>\\]{0,500}")
+
+
+def token(value: Any) -> str:
+    """A server code (a reason, an error type, a ct_id) inside our sentence: as it is when it is a token, else quoted (4.8.5)."""
+    text = str(value)
+    return text if _TOKEN.fullmatch(text) else quoted(text)
+
+
+def relative_route(value: Any) -> str | None:
+    """A route the server gave, when it is a path on the deployment (no host, no whitespace); else None (4.8.5)."""
+    return value if isinstance(value, str) and _RELATIVE_ROUTE.fullmatch(value) else None
 
 
 def _server_said(body: Any, fallback: str) -> str:

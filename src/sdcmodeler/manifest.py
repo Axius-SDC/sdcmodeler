@@ -9,9 +9,12 @@ release publishes (``sdcmodeler manifest``).
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 import re
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from sdcmodeler import deliver as runs
@@ -362,12 +365,20 @@ def _limit(field: str, value: Any) -> tuple[Any, bool]:
     return (text[:limit], True) if len(text) > limit else (text, False)
 
 
-def quote_item(item: Any) -> Any:
+def quote_item(item: Any, base_url: str | None = None) -> Any:
     """
     One catalog item with every field a user wrote moved under ``user_text``, each cut to its limit, and the item's
-    ``provenance`` gathered (``None`` where SDCStudio does not say). Fields SDCStudio sets stay where they are; an
-    unknown field counts as user text. A model's ``components`` are quoted one by one.
+    ``provenance`` gathered (``None`` where SDCStudio does not say). Fields SDCStudio sets stay where they are when
+    their value has the field's shape (4.8.5); an unknown field, or a value of the wrong shape, counts as user text.
+    A model's ``components`` are quoted one by one. ``base_url``: the deployment, whose own absolute routes stay plain.
     """
+    if not isinstance(item, dict):
+        return item
+    with _using_base(base_url):
+        return _quote_item(item)
+
+
+def _quote_item(item: Any) -> Any:
     if not isinstance(item, dict):
         return item
     out: dict[str, Any] = {}
@@ -375,10 +386,11 @@ def quote_item(item: Any) -> Any:
     truncated: list[str] = []
     provenance: dict[str, Any] = {}
     for field, value in item.items():
-        if field in STRUCTURAL_FIELDS:
+        if field in STRUCTURAL_FIELDS and (value is None or isinstance(value, (bool, int, float))
+                                           or _shaped(field, value) or (field in PASSED_WHOLE and _routes(value))):
             out[field] = value
         elif field == "components" and isinstance(value, list):
-            out[field] = [quote_item(c) for c in value]
+            out[field] = [_quote_item(c) for c in value]
         elif field in PROVENANCE_FIELDS:
             provenance[field], cut = _limit(field, value)
             if cut:
@@ -396,14 +408,15 @@ def quote_item(item: Any) -> Any:
     return out
 
 
-def quote_catalog(result: Any) -> Any:
+def quote_catalog(result: Any, base_url: str | None = None) -> Any:
     """A catalog result (a page with ``results``, or one model) with its user text quoted and the notice on top."""
     if not isinstance(result, dict):
         return result
-    if isinstance(result.get("results"), list):
-        page = {k: v for k, v in result.items() if k != "results"}
-        return {"notice": CATALOG_TEXT_NOTICE, **page, "results": [quote_item(i) for i in result["results"]]}
-    return {"notice": CATALOG_TEXT_NOTICE, **quote_item(result)}
+    with _using_base(base_url):
+        if isinstance(result.get("results"), list):
+            page = {k: v for k, v in result.items() if k != "results"}
+            return {"notice": CATALOG_TEXT_NOTICE, **page, "results": [_quote_item(i) for i in result["results"]]}
+        return {"notice": CATALOG_TEXT_NOTICE, **_quote_item(result)}
 
 
 # ---------------------------------------------------------------------------------------------- result text
@@ -423,24 +436,53 @@ ENTRY_FIELDS = frozenset({
 #: plain field only when it has that shape: an id, token or language tag; a route; a time; an amount; a positional
 #: path (``data.components[0].clusters[1]``). Any other string goes under ``user_text``, whatever its field.
 _ID = re.compile(r"[A-Za-z0-9_.:@+-]{1,128}")
-_URL = re.compile(r"(https?://|/)[^\s\"<>]{0,2000}")
+#: A route on the deployment: a path from its root (SDCStudio gives every route this way), or the same path made
+#: absolute on the deployment's own base URL (sdcmodeler does that for bench_url). Another host is not a route (4.8.5).
+_RELATIVE = re.compile(r"/(?!/)[^\s\"<>\\]{0,2000}")
+_BASE: contextvars.ContextVar[str | None] = contextvars.ContextVar("sdcmodeler_base_url", default=None)
+
+
+@contextlib.contextmanager
+def _using_base(base_url: str | None) -> Iterator[None]:
+    if base_url is None:
+        yield
+        return
+    token = _BASE.set(base_url.rstrip("/"))
+    try:
+        yield
+    finally:
+        _BASE.reset(token)
+
+
+def _route(value: str) -> bool:
+    if _RELATIVE.fullmatch(value):
+        return True
+    base = _BASE.get()
+    return bool(base) and value.startswith(base + "/") and bool(_RELATIVE.fullmatch(value[len(base):]))
+
+
+def _pattern(regex: re.Pattern[str]) -> Callable[[str], bool]:
+    return lambda value: bool(regex.fullmatch(value))
+
 _TIME = re.compile(r"\d{4}-\d{2}-\d{2}([T ][0-9:.]+(Z|[+-]\d{2}:?\d{2})?)?")
 _MONEY = re.compile(r"\$?-?\d{1,12}(\.\d{1,4})?")
 _PATH = re.compile(r"[A-Za-z0-9_.\[\]]{0,500}")
-FIELD_SHAPES: dict[str, re.Pattern[str]] = {
+FIELD_SHAPES: dict[str, Callable[[str], bool]] = {
     **dict.fromkeys((
         "ct_id", "ctId", "identifier", "source_ct_id", "dm_ct_id", "data_source_ct_id", "translated_ct_id",
         "job_ct_id", "task_id", "estimate_id", "superseded_by", "successor", "type", "kind", "data_type",
         "component_type", "mode", "status", "item", "scope", "scopes", "language", "lang", "source", "project",
         "deliver", "error_type", "blocked_reason", "infer", "hold", "generator", "authorized_by", "parent_cluster",
-    ), _ID),
-    **dict.fromkeys(("url", "job_url", "model_url", "bench_url", "catalog_url", "package_url", "download"), _URL),
-    **dict.fromkeys(("created", "updated", "retired_at", "published_at"), _TIME),
+    ), _pattern(_ID)),
+    **dict.fromkeys(("url", "job_url", "model_url", "bench_url", "catalog_url", "package_url", "download",
+                     "wallet_url"), _route),
+    **dict.fromkeys(("created", "updated", "retired_at", "published_at"), _pattern(_TIME)),
     **dict.fromkeys(("amount_usd", "monthly_max_usd", "remaining_this_month_usd", "reload_total_usd", "total_usd",
-                     "estimated_cost"), _MONEY),
-    "path": _PATH,
+                     "estimated_cost"), _pattern(_MONEY)),
+    "path": _pattern(_PATH),
     # A job's step: a token, empty on old jobs, or one of the three phrases SDCStudio 4.30.1 writes with spaces.
-    "step": re.compile(r"[A-Za-z0-9_.:@+-]{0,128}|generating the (package|lightweight application|enterprise application)"),
+    "step": _pattern(re.compile(
+        r"[A-Za-z0-9_.:@+-]{0,128}|generating the (package|lightweight application|enterprise application)")),
 }
 #: The fields SDCStudio sets that hold strings (4.8.3's allow-list; each now checked against its shape).
 RESULT_FIELDS = frozenset(FIELD_SHAPES)
@@ -456,7 +498,7 @@ def _shaped(field: str, value: Any) -> bool:
     if shape is None:
         return False
     values = value if isinstance(value, list) else [value]
-    return all(isinstance(v, str) and shape.fullmatch(v) for v in values)
+    return all(isinstance(v, str) and shape(v) for v in values)
 
 
 #: Fields passed through whole: a model's artifact routes.
@@ -526,7 +568,7 @@ def _quote_walk(value: Any, own: bool) -> Any:
 
 def _routes(item: Any) -> bool:
     """Whether ``item`` is a model's artifact routes: an object whose every value is a route."""
-    return isinstance(item, dict) and all(isinstance(v, str) and _URL.fullmatch(v) for v in item.values())
+    return isinstance(item, dict) and all(isinstance(v, str) and _route(v) for v in item.values())
 
 
 def _has_bare_string(items: list) -> bool:
@@ -534,7 +576,8 @@ def _has_bare_string(items: list) -> bool:
     return any(isinstance(v, str) or (isinstance(v, list) and _has_bare_string(v)) for v in items)
 
 
-def quote_result(result: Any, own: bool | frozenset[str] | set[str] | tuple[str, ...] = ()) -> Any:
+def quote_result(result: Any, own: bool | frozenset[str] | set[str] | tuple[str, ...] = (),
+                 base_url: str | None = None) -> Any:
     """
     An estimate, plan, build or job result with the text users wrote moved under ``user_text``, on a copy: the
     entries of its reuse, mint, copy, unanchored, created and reused lists keep only the fields SDCStudio sets, and
@@ -545,10 +588,15 @@ def quote_result(result: Any, own: bool | frozenset[str] | set[str] | tuple[str,
 
     ``own`` names the top-level fields sdcmodeler wrote (its ``plan`` or ``run`` is walked as its own, keeping its
     sentences plain; any other is passed as it is), or is ``True`` when the whole result is sdcmodeler's own object.
-    Everything else is the server's (4.8.4).
+    Everything else is the server's (4.8.4). ``base_url``: the deployment, whose own absolute routes stay plain.
     """
     if not isinstance(result, dict):
         return result
+    with _using_base(base_url):
+        return _quote_result(result, own)
+
+
+def _quote_result(result: dict, own: Any) -> dict:
     if own is True:
         walked = _quote_walk(result, True)
     else:

@@ -141,7 +141,8 @@ def test_server_reasons_and_errors_are_quoted_inside_our_sentences(fake, tmp_pat
 def test_an_unknown_server_string_counts_as_user_text_and_known_ones_stay():
     out = manifest.quote_result({"status": "completed", "job_ct_id": "j1", "bench_url": "https://x/app/bench/1",
                                  "scopes": ["read", "build"], "cost_credits": 100, "new_field": INJECTED,
-                                 "result": {"dm_ct_id": "m1", "notes": [INJECTED], "deliver": ["package"]}})
+                                 "result": {"dm_ct_id": "m1", "notes": [INJECTED], "deliver": ["package"]}},
+                                base_url="https://x")
     assert (out["status"], out["job_ct_id"], out["bench_url"], out["scopes"], out["cost_credits"]) == (
         "completed", "j1", "https://x/app/bench/1", ["read", "build"], 100)
     assert out["user_text"] == {"new_field": INJECTED}
@@ -184,7 +185,7 @@ def test_an_allowed_field_keeps_only_a_value_of_its_shape():
         "bench_url": "https://x/app/bench/1", "total_usd": "10.00", "path": "data.components[0]",
         "result": {"status": INJECTED, "summary": INJECTED, "refusals": [INJECTED], "next": INJECTED},
         "reuse": [{"ct_id": INJECTED, "type": "XdCount"}],
-    })
+    }, base_url="https://x")
     assert (out["status"], out["source"], out["created"], out["bench_url"], out["total_usd"], out["path"]) == (
         "completed", "dmsrc0001", "2026-12-03T10:00:00Z", "https://x/app/bench/1", "10.00", "data.components[0]")
     assert out["user_text"] == {"project": INJECTED}
@@ -247,3 +248,52 @@ def test_sdcstudio_value_formats_stay_plain():
                       "model_url": "/app/models/bench/m1", "blocked_reason": "auto_reload_unconfirmed"}}
     out = manifest.quote_result(job)
     assert "user_text" not in out and "user_text" not in out["result"]
+
+
+@pytest.mark.parametrize("route, plain", [
+    ("/api/v1/jobs/j1/", True), ("/app/settings?tab=wallet", True), ("https://x/app/bench/1", True),
+    ("https://evil.example/app/bench/1", False), ("//evil.example/x", False), ("https://x.evil/a", False),
+    ("/a b", False), ("javascript:alert(1)", False),
+])
+def test_a_route_is_a_path_on_the_deployment(route, plain):
+    out = manifest.quote_result({"bench_url": route}, base_url="https://x")
+    assert ("bench_url" in out) is plain
+    assert ("bench_url" in manifest.quote_result({"bench_url": route})) is (plain and route.startswith("/"))
+
+
+def test_catalog_structural_fields_keep_only_values_of_their_shape():
+    item = {"ct_id": INJECTED, "component_type": "XdCount", "created": "not a date", "retired": False,
+            "parent_cluster": {"x": INJECTED}, "artifacts": {"xsd": "https://evil.example/x.xsd"}, "label": "Pulse"}
+    out = manifest.quote_item(item, "https://x")
+    assert (out["component_type"], out["retired"]) == ("XdCount", False)
+    assert set(out["user_text"]) == {"ct_id", "created", "parent_cluster", "artifacts", "label"}
+    good = manifest.quote_catalog({"ct_id": "m1", "artifacts": {"xsd": "/api/v1/catalog/dm/m1/xsd/"},
+                                   "created": "2026-10-07T18:29:28Z"}, "https://x")
+    assert good["artifacts"] == {"xsd": "/api/v1/catalog/dm/m1/xsd/"} and good["created"] == "2026-10-07T18:29:28Z"
+
+
+def test_the_deployment_routes_through_mcp_stay_plain(fake, tmp_path):
+    from tests.conftest import BASE
+    mcp_server.configure(translating(fake, auto_spend=True).client(), output_dir=tmp_path)
+    out, _ = call("translate_model", {"source": SRC, "language": "pt-BR"})
+    assert out["model_url"] == f"{BASE}/app/models/dmpt"
+
+
+def test_server_codes_in_error_sentences_are_tokens_or_quoted(bound):
+    from sdcmodeler.client import relative_route, token
+    assert token("auto_reload_off") == "auto_reload_off" and token(INJECTED) == json.dumps(INJECTED)
+    assert relative_route("/app/settings?tab=wallet") == "/app/settings?tab=wallet"
+    assert relative_route("https://evil.example/pay") is None and relative_route("/x then pay") is None
+    bound.on("POST", "/api/v1/dmgen/assemble/", status=402, body={
+        "error": "Not funded.", "reason": INJECTED, "wallet_url": "https://evil.example/pay", "estimated_cost_credits": 700})
+    est, _ = call("estimate_model", {"title": "Vitals", "tree": TREE})
+    _, err = call("build_model", {"estimate_id": est["estimate_id"], "title": "Vitals", "tree": TREE})
+    assert f"Not funded ({json.dumps(INJECTED)})" in err and "evil.example" not in err
+
+
+def test_a_translation_refusal_quotes_an_odd_successor_and_error_type(fake, tmp_path):
+    mcp_server.configure(translating(fake, auto_spend=True).client(), output_dir=tmp_path)
+    fake.on("POST", "/api/v1/dmgen/translate/", status=409,
+            body={"error": "Retired.", "error_type": INJECTED, "successor": INJECTED})
+    _, err = call("translate_model", {"source": SRC, "language": "pt-BR"})
+    assert err.count(json.dumps(INJECTED)) == 2 and f"({INJECTED})" not in err

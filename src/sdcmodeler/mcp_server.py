@@ -44,6 +44,7 @@ from sdcmodeler.client import (
     SDCStudioClient,
     SDCStudioError,
     TranslationRefused,
+    token,
 )
 from sdcmodeler import deliver as runs
 from sdcmodeler.deliver import _problem_text
@@ -129,19 +130,19 @@ def _run_project_dir(args: dict) -> Path:
 
 def _handle_search_components(args: dict) -> Any:
     c = get_client()
-    return quote_catalog(c.search_components(_string(args, "query", required=True), type=_string(args, "type") or None,
+    return quote_catalog(base_url=c.base_url, result=c.search_components(_string(args, "query", required=True), type=_string(args, "type") or None,
                                              project=_string(args, "project") or None, scope=_string(args, "scope") or None,
                                              page=int(args.get("page") or 1),
                                              page_size=int(args.get("page_size") or 25)))
 
 
 def _handle_list_models(args: dict) -> Any:
-    return quote_catalog(get_client().list_models(_string(args, "query"), page=int(args.get("page") or 1),
+    return quote_catalog(base_url=get_client().base_url, result=get_client().list_models(_string(args, "query"), page=int(args.get("page") or 1),
                                                   page_size=int(args.get("page_size") or 25)))
 
 
 def _handle_get_model(args: dict) -> Any:
-    return quote_catalog(get_client().get_model(_string(args, "ct_id", required=True)))
+    return quote_catalog(base_url=get_client().base_url, result=get_client().get_model(_string(args, "ct_id", required=True)))
 
 
 def _handle_estimate_model(args: dict) -> Any:
@@ -371,7 +372,7 @@ def _handle_generate_app(args: dict) -> Any:
     generated = c.generate_app(ct_id, profile)
     path, charged = c.download_app(ct_id, _output_dir, profile)
     # The server's answer about the generation is quoted as data; path, charged and profile are sdcmodeler's (4.8.4).
-    return {"generated": quote_result(generated), "path": str(path), "charged": charged, "profile": profile}
+    return {"generated": quote_result(generated, base_url=c.base_url), "path": str(path), "charged": charged, "profile": profile}
 
 
 def _handle_add_supabase_kit(args: dict) -> Any:
@@ -387,7 +388,7 @@ def _handle_add_supabase_kit(args: dict) -> Any:
         )
     kit = get_client().supabase_kit(ct_id)
     written = write_kit(project, kit)
-    return {"project": str(project), "models": [quote_item(m) for m in kit.get("models") or []], "written": written, "charged": kit.get("charged"),
+    return {"project": str(project), "models": [quote_item(m, get_client().base_url) for m in kit.get("models") or []], "written": written, "charged": kit.get("charged"),
             "next": "supabase db push; supabase functions deploy gate"}
 
 
@@ -480,12 +481,12 @@ def _handle_request(request: Any) -> dict | None:
         try:
             result = handler(tool_args)
             if tool_name in QUOTED_RESULTS:
-                result = quote_result(result, QUOTED_RESULTS[tool_name])   # on a copy: what is stored stays as it was
+                result = quote_result(result, QUOTED_RESULTS[tool_name], get_client().base_url)   # on a copy: what is stored stays as it was
             return _jsonrpc_response(req_id, {"content": [{"type": "text", "text": json.dumps(result, default=str)}]})
         except InsufficientCredits as exc:
             if exc.reason:   # a run the server could not fund: it says why; nothing was published or charged
                 return _tool_error(req_id, (
-                    f"Not funded ({exc.reason}): {exc} "
+                    f"Not funded ({token(exc.reason)}): {exc} "
                     + runs.not_funded_text(get_client(), exc.reason, exc.wallet_url) + " Stop here; never try to pay."
                 ))
             return _tool_error(req_id, (
@@ -493,10 +494,10 @@ def _handle_request(request: Any) -> dict | None:
                 f"{exc.balance_credits}. The person funds the wallet at {get_client().base_url}/app/settings?tab=wallet; stop here."
             ))
         except TranslationRefused as exc:
-            successor = f" Its successor is {exc.successor}; translate that instead." if exc.successor else ""
-            return _tool_error(req_id, f"Translation refused ({exc.error_type}): {exc}.{successor} Nothing was created or charged.")
+            successor = f" Its successor is {token(exc.successor)}; translate that instead." if exc.successor else ""
+            return _tool_error(req_id, f"Translation refused ({token(exc.error_type)}): {exc}.{successor} Nothing was created or charged.")
         except KeyPolicyRefused as exc:
-            return _tool_error(req_id, f"The API key refused this ({exc.error_type}): {exc}")
+            return _tool_error(req_id, f"The API key refused this ({token(exc.error_type)}): {exc}")
         except (AssemblyRefused, SDCStudioError, KitConflictError, ValueError) as exc:
             return _tool_error(req_id, f"Tool execution error: {exc}")
         except Exception as exc:  # a defect in this server, not in the caller's input
