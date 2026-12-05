@@ -179,6 +179,13 @@ def _object(args: dict, name: str, *, required: bool = False) -> dict | None:
     return value
 
 
+def _boolean(args: dict, name: str, default: bool) -> bool:
+    value = args.get(name, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"`{name}` must be a boolean.")
+    return value
+
+
 def _inside_output_dir(relative: str, name: str) -> Path:
     """A path under the server's output directory; one that resolves outside it (``..``, absolute, a link) is refused."""
     path = (_output_dir / relative).resolve()
@@ -228,15 +235,15 @@ def _handle_estimate_model(args: dict) -> Any:
     if not isinstance(publish, bool):
         raise ValueError("`publish` must be a boolean.")
     estimate = get_client().estimate(tree, title, publish=publish)
-    _estimates[estimate["estimate_id"]] = estimate
+    # Keyed by the publish setting too: a draft and a published build of one tree share an estimate_id.
+    _estimates[(estimate["estimate_id"], publish)] = estimate
     key = estimate.get("key") if estimate.get("source") == "server" else None
     if key and key.get("remaining_credits") is not None:
         estimate["key_remaining_credits"] = key["remaining_credits"]
         estimate["within_key_limit"] = bool(key.get("within_limit"))
     else:
-        policy = _policy_or_none()
-        if policy and policy.get("spend_limit_credits") is not None:
-            remaining = max(0, policy["spend_limit_credits"] - policy.get("spent_credits", 0))
+        remaining = runs._remaining_on_key(get_client(), estimate)
+        if remaining is not None:
             estimate["key_remaining_credits"] = remaining
             estimate["within_key_limit"] = estimate["total_credits"] <= remaining
     return estimate
@@ -299,40 +306,34 @@ def _with_next(result: dict) -> dict:
     return result
 
 
-def _policy_or_none() -> dict | None:
-    try:
-        return get_client().key_policy()
-    except SDCStudioError:
-        return None
-
-
 def _handle_build_model(args: dict) -> Any:
     estimate_id = _string(args, "estimate_id", required=True)
     title = _string(args, "title", required=True)
     tree = _object(args, "tree", required=True)
-    publish = bool(args.get("publish", True))
+    publish = _boolean(args, "publish", True)
+    generate = _boolean(args, "generate", True)
     current = get_client().estimate(tree, title, publish=publish)
-    shown = _estimates.get(estimate_id)
+    shown = _estimates.get((estimate_id, publish))
     if shown is None or current["estimate_id"] != estimate_id:
         raise ValueError(
-            "build_model needs the estimate_id that estimate_model returned for this exact title and tree "
-            "in this session; run estimate_model, show the person the cost, then build."
+            "build_model needs the estimate_id that estimate_model returned for this exact title and tree, "
+            f"estimated with publish {str(publish).lower()}, in this session; run estimate_model with the same "
+            "publish setting, show the person the cost, then build."
+        )
+    if current["total_credits"] != shown["total_credits"]:
+        raise ValueError(
+            f"The build now costs {current['total_credits']} credits, not the {shown['total_credits']} the person saw; "
+            "show them the new estimate."
         )
     if current["problems"]:
         raise ValueError("The tree has problems: " + "; ".join(_problem_text(p) for p in current["problems"]))
-    remaining = None
-    if current.get("source") == "server" and (current.get("key") or {}).get("remaining_credits") is not None:
-        remaining = current["key"]["remaining_credits"]
-    else:
-        policy = _policy_or_none()
-        if policy and policy.get("spend_limit_credits") is not None:
-            remaining = max(0, policy["spend_limit_credits"] - policy.get("spent_credits", 0))
+    remaining = runs._remaining_on_key(get_client(), current)
     if remaining is not None and current["total_credits"] > remaining:
         raise ValueError(
             f"This key may still spend {remaining} credits and the build needs {current['total_credits']}. "
             "Ask the person for a key with a higher limit, or to run the build themselves."
         )
-    generate = bool(args.get("generate", True)) and publish
+    generate = generate and publish
     result = get_client().assemble(title, tree, description=_string(args, "description"),
                                    contextual=_object(args, "contextual"), estimate_id=estimate_id,
                                    publish=publish, generate=generate)
@@ -433,7 +434,7 @@ def _handle_download_package(args: dict) -> Any:
 def _handle_generate_app(args: dict) -> Any:
     ct_id = _string(args, "ct_id", required=True)
     profile = _string(args, "profile", default="lightweight") or "lightweight"
-    if not args.get("confirm_charge"):
+    if args.get("confirm_charge") is not True:
         raise ValueError(
             f"generate_app downloads the application, which costs {DOWNLOAD_APP_CREDITS} credits the first time "
             "this user downloads this model (free after that). Tell the person, and call again with confirm_charge true."
@@ -450,7 +451,7 @@ def _handle_add_supabase_kit(args: dict) -> Any:
     project = _inside_output_dir(_string(args, "project_dir", default="") or ".", "project_dir")
     if not project.is_dir():
         raise ValueError(f"{project} is not a directory: name the project that holds (or will hold) supabase/")
-    if not args.get("confirm_charge"):
+    if args.get("confirm_charge") is not True:
         raise ValueError(
             f"add_supabase_kit downloads the model's kit, which costs {DOWNLOAD_APP_CREDITS} credits the first time "
             "this user downloads this model, kit or application (free after that). Tell the person, and call again "

@@ -129,7 +129,7 @@ TOOLS: list[dict[str, Any]] = [
                 "title": {"type": "string"},
                 "tree": {"type": "object", "description": "The assembly tree."},
                 "publish": {"type": "boolean", "default": True,
-                            "description": "False prices a draft build (build_model with publish false): no publication charges. Same estimate_id."},
+                            "description": "False prices a draft build (build_model with publish false): no publication charges. Same estimate_id; build_model must use the same publish setting."},
                 "deliver": {
                     "type": "array", "items": {"type": "string", "enum": list(runs.DELIVERABLES) + ["app"]},
                     "description": "Optional: what build_and_deliver will deliver; prices the whole run.",
@@ -160,7 +160,7 @@ TOOLS: list[dict[str, Any]] = [
                 "tree": {"type": "object"},
                 "description": {"type": "string", "default": ""},
                 "contextual": {"type": "object", "description": "Optional contextual component references (audit, attestation, party, subject, provider, participation, protocol, workflow, acs)."},
-                "publish": {"type": "boolean", "default": True, "description": "Publish the clusters and the model (false leaves a draft for a person to review)."},
+                "publish": {"type": "boolean", "default": True, "description": "Publish the clusters and the model (false leaves a draft for a person to review). The same setting the estimate was made with."},
                 "generate": {"type": "boolean", "default": True, "description": "Build the package after publishing (needs publish)."},
             },
             "required": ["estimate_id", "title", "tree"],
