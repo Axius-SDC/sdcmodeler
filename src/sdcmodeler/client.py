@@ -65,6 +65,29 @@ def _server_said(body: Any, fallback: str) -> str:
     return quoted(error) if error else fallback
 
 
+
+def _safe_name(name: Any) -> bool:
+    """Whether ``name`` is one plain file name: no directory part, not hidden, nothing a file system reads specially."""
+    return (isinstance(name, str) and 0 < len(name) <= 255 and name not in (".", "..") and not name.startswith(".")
+            and not any(c in name for c in '/\\\0:') and all(c.isprintable() for c in name))
+
+
+def _save(dest_dir: str | Path, name: Any, fallback: str, content: bytes) -> Path:
+    """Write ``content`` into ``dest_dir`` as ``name``, or as ``fallback`` when the server's name is not one plain file
+    name. The file is opened without following a link, and the final path must lie inside ``dest_dir``."""
+    chosen = name if _safe_name(name) else fallback
+    if not _safe_name(chosen):
+        raise ValueError(f"Cannot name the file to save: {chosen!r}")
+    dest = Path(dest_dir); dest.mkdir(parents=True, exist_ok=True)
+    path = dest / chosen
+    if path.resolve().parent != dest.resolve():
+        raise ValueError(f"{chosen} would be written outside {dest}")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    with open(fd, "wb") as f:
+        f.write(content)
+    return path
+
+
 class SDCStudioError(Exception):
     """An SDCStudio response the client could not use; ``status`` and ``body`` carry what the server said."""
 
@@ -227,10 +250,7 @@ class SDCStudioClient:
     def download_artifact(self, ct_id: str, kind: str, dest_dir: str | Path) -> Path:
         """Save one artifact of a published model (``xsd``, ``xml``, ``json``, ``jsonld``, ``html``, ``ttl``, ``shacl``, ``gql``, ``zip``) and return its path."""
         content, name = self._fetch_bytes(f"/api/v1/catalog/dm/{ct_id}/{kind}/")
-        dest = Path(dest_dir); dest.mkdir(parents=True, exist_ok=True)
-        path = dest / name
-        path.write_bytes(content)
-        return path
+        return _save(dest_dir, name, f"dm-{ct_id}.{kind}", content)
 
     # ------------------------------------------------------------------ the modeler (key)
 
@@ -481,10 +501,7 @@ class SDCStudioClient:
 
     def download_package(self, ct_id: str, dest_dir: str | Path) -> Path:
         content, name = self._fetch_bytes(f"/api/v1/dmgen/dms/{ct_id}/download_package/")
-        dest = Path(dest_dir); dest.mkdir(parents=True, exist_ok=True)
-        path = dest / name
-        path.write_bytes(content)
-        return path
+        return _save(dest_dir, name, f"package-{ct_id}.zip", content)
 
     def generate_app(self, ct_id: str, profile: str = "lightweight", *, as_job: bool = False) -> dict[str, Any]:
         """Generate the application (free). ``profile`` is ``lightweight`` or ``enterprise``; ``as_job`` answers a job to poll (4.17.0)."""
@@ -523,10 +540,7 @@ class SDCStudioClient:
             request.headers.pop("authorization", None)
             stored = self._http.send(request, follow_redirects=True)
             stored.raise_for_status()
-            content, name = stored.content, data.get("filename") or f"app-{ct_id}.zip"
+            content, name, fallback = stored.content, data.get("filename"), f"app-{ct_id}.zip"
         else:
-            content, name = resp.content, f"app-{ct_id}-{profile}.zip"
-        dest = Path(dest_dir); dest.mkdir(parents=True, exist_ok=True)
-        path = dest / name
-        path.write_bytes(content)
-        return path, charged
+            content, name, fallback = resp.content, None, f"app-{ct_id}-{profile}.zip"
+        return _save(dest_dir, name, fallback, content), charged
