@@ -32,15 +32,21 @@ def quoted(value: Any, limit: int = 300) -> str:
     return json.dumps(text[:limit] + ("..." if len(text) > limit else ""), ensure_ascii=False)
 
 
+#: The fields of an error body that say what went wrong, in the order they are read.
+SERVER_TEXT_FIELDS = ("error", "detail", "reason", "message")
+
+
 def server_text(body: Any) -> str:
     """
-    What a server body says, quoted once (4.8.4): a plain string, or the ``error``, ``detail`` or ``message`` of an
-    object, as one JSON string literal; any other body as its JSON text, quoted.
+    What a server body says, quoted once (4.8.4): a plain string, or the ``error``, ``detail``, ``reason`` or
+    ``message`` of an object (a value that is not a string as its JSON text), as one JSON string literal; any other
+    body as its JSON text, quoted.
     """
     if isinstance(body, dict):
-        for key in ("error", "detail", "message"):
-            if isinstance(body.get(key), str) and body[key]:
-                return quoted(body[key])
+        for key in SERVER_TEXT_FIELDS:
+            value = body.get(key)
+            if value not in (None, "", [], {}):
+                return quoted(value if isinstance(value, str) else _short(value, 1000))
     return quoted(body if isinstance(body, str) else _short(body, 1000))
 
 
@@ -60,9 +66,21 @@ def relative_route(value: Any) -> str | None:
 
 
 def _server_said(body: Any, fallback: str) -> str:
-    """The server's own ``error`` text, quoted (it can name a title or a component), or our fixed ``fallback`` (4.8.3)."""
-    error = body.get("error") if isinstance(body, dict) else None
-    return quoted(error) if error else fallback
+    """What the server said, quoted (it can name a title or a component), or our fixed ``fallback`` (4.8.3)."""
+    if isinstance(body, dict) and any(body.get(k) not in (None, "", [], {}) for k in SERVER_TEXT_FIELDS):
+        return server_text(body)
+    return fallback
+
+
+#: A path segment sdcmodeler puts into a route: an id or a token, never a separator or a dot segment.
+_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+
+
+def segment(value: Any, name: str = "ct_id") -> str:
+    """``value`` as one path segment of a route, after checking it is an id; anything else raises ValueError."""
+    if not isinstance(value, str) or not _SEGMENT.fullmatch(value):
+        raise ValueError(f"`{name}` is not an SDCStudio id: {quoted(value, 80)}")
+    return value
 
 
 
@@ -245,11 +263,11 @@ class SDCStudioClient:
 
     def get_model(self, ct_id: str) -> dict[str, Any]:
         """One published model: title, description, project, its components, and ``artifacts`` (type to route)."""
-        return self._get(f"/api/v1/catalog/dm/{ct_id}/")
+        return self._get(f"/api/v1/catalog/dm/{segment(ct_id)}/")
 
     def download_artifact(self, ct_id: str, kind: str, dest_dir: str | Path) -> Path:
         """Save one artifact of a published model (``xsd``, ``xml``, ``json``, ``jsonld``, ``html``, ``ttl``, ``shacl``, ``gql``, ``zip``) and return its path."""
-        content, name = self._fetch_bytes(f"/api/v1/catalog/dm/{ct_id}/{kind}/")
+        content, name = self._fetch_bytes(f"/api/v1/catalog/dm/{segment(ct_id)}/{segment(kind, "kind")}/")
         return _save(dest_dir, name, f"dm-{ct_id}.{kind}", content)
 
     # ------------------------------------------------------------------ the modeler (key)
@@ -470,7 +488,7 @@ class SDCStudioClient:
         failed), ``step``, ``cost_credits``, ``result`` with the model's links on
         completion (``bench_url`` made a full URL), ``error`` on failure.
         """
-        job = self._get(f"/api/v1/jobs/{job_ct_id}/")
+        job = self._get(f"/api/v1/jobs/{segment(job_ct_id, 'job_ct_id')}/")
         if isinstance(job, dict):
             self._absolute_bench_url(job.get("result"))
         return job
@@ -504,17 +522,17 @@ class SDCStudioClient:
 
     def pipeline_status(self, data_source_ct_id: str) -> dict[str, Any]:
         """The pipeline's own status for a data source, for deployments older than 4.17.0."""
-        return self._get(f"/api/v1/uploader/api/data-sources/{data_source_ct_id}/workflow_status/")
+        return self._get(f"/api/v1/uploader/api/data-sources/{segment(data_source_ct_id, 'data_source_ct_id')}/workflow_status/")
 
     def publish_model(self, ct_id: str) -> dict[str, Any]:
-        return self._post(f"/api/v1/dmgen/dms/{ct_id}/publish/")
+        return self._post(f"/api/v1/dmgen/dms/{segment(ct_id)}/publish/")
 
     def generate_package(self, ct_id: str, *, as_job: bool = False) -> dict[str, Any]:
         """Build the published model's package (free). ``as_job`` answers a job to poll instead of waiting (4.17.0)."""
-        return self._post(f"/api/v1/dmgen/dms/{ct_id}/generate/", {"async": True} if as_job else {})
+        return self._post(f"/api/v1/dmgen/dms/{segment(ct_id)}/generate/", {"async": True} if as_job else {})
 
     def download_package(self, ct_id: str, dest_dir: str | Path) -> Path:
-        content, name = self._fetch_bytes(f"/api/v1/dmgen/dms/{ct_id}/download_package/")
+        content, name = self._fetch_bytes(f"/api/v1/dmgen/dms/{segment(ct_id)}/download_package/")
         return _save(dest_dir, name, f"package-{ct_id}.zip", content)
 
     def generate_app(self, ct_id: str, profile: str = "lightweight", *, as_job: bool = False) -> dict[str, Any]:
@@ -524,7 +542,7 @@ class SDCStudioClient:
         payload: dict[str, Any] = {"profile": profile}
         if as_job:
             payload["async"] = True
-        return self._post(f"/api/v1/dmgen/dms/{ct_id}/generate_app/", payload)
+        return self._post(f"/api/v1/dmgen/dms/{segment(ct_id)}/generate_app/", payload)
 
     def supabase_kit(self, ct_id: str) -> dict[str, Any]:
         """
@@ -533,7 +551,7 @@ class SDCStudioClient:
         it into a project. Charged as the application is: the first download of a model by a user, kit or
         application, costs 1,500 credits; later ones are free.
         """
-        return self._get(f"/api/v1/dmgen/dms/{ct_id}/supabase_kit/")
+        return self._get(f"/api/v1/dmgen/dms/{segment(ct_id)}/supabase_kit/")
 
     def download_app(self, ct_id: str, dest_dir: str | Path, profile: str = "lightweight") -> tuple[Path, bool | None]:
         """
@@ -544,7 +562,7 @@ class SDCStudioClient:
         what the server reported, or None when it streamed the file without saying.
         """
         route = "download_app" if profile == "lightweight" else "download_enterprise_app"
-        resp = self._http.get(f"/api/v1/dmgen/dms/{ct_id}/{route}/")
+        resp = self._http.get(f"/api/v1/dmgen/dms/{segment(ct_id)}/{route}/")
         self._raise(resp)
         charged: bool | None = None
         if resp.headers.get("content-type", "").startswith("application/json"):

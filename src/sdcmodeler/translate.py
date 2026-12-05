@@ -108,7 +108,9 @@ def summary(the_plan: dict[str, Any]) -> str:
     text += ("Publishing is permanent." if the_plan["publish"] else "Drafts only, for review; nothing is published.")
     if the_plan["unanchored"]:
         text += (f" {len(the_plan['unanchored'])} enumeration value(s) have no definition IRI, so once translated nothing "
-                 "ties them to the original: " + ", ".join(_quoted(u.get("value")) for u in the_plan["unanchored"][:10]) + ".")
+                 "ties them to the original: " + ", ".join(_quoted(u.get("value") if isinstance(u, dict) else u)
+                                                   for u in the_plan["unanchored"][:10])
+                 + (f", and {len(the_plan['unanchored']) - 10} more" if len(the_plan["unanchored"]) > 10 else "") + ".")
     return text
 
 
