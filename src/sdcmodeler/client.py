@@ -314,7 +314,7 @@ class SDCStudioClient:
     def assemble(self, title: str, tree: dict[str, Any], *, description: str = "",
                  contextual: dict | None = None, allow_retired: bool = False,
                  estimate_id: str | None = None, publish: bool = True, generate: bool = True,
-                 deliver: list[str] | None = None) -> dict[str, Any]:
+                 deliver: list[str] | None = None, expected_total_credits: int | None = None) -> dict[str, Any]:
         """
         POST ``/api/v1/dmgen/assemble/``.
 
@@ -333,6 +333,10 @@ class SDCStudioClient:
         delivers each item once the model is published; the 200 body (reuse) or the job's result (mixed)
         carries ``delivered`` (``[{item, status: ready|failed, download, error?}]``) and
         ``deliver_charged_credits``. Pass the same list the estimate was made with.
+
+        ``expected_total_credits`` is the total the person saw (SDCStudio 4.30.9): the server refuses a run that
+        would cost more before anything is funded (409 ``cost_above_expected``, raised as ``AssemblyRefused``).
+        An older server ignores it.
         """
         # assemble/ needs the Modeler's default project and answers 400 without one;
         # the PRD's "default project created on first use" (3.1.4) is done here,
@@ -353,13 +357,23 @@ class SDCStudioClient:
             payload["estimate_id"] = estimate_id
         if deliver:
             payload["deliver"] = list(deliver)
+        if expected_total_credits is not None:
+            payload["expected_total_credits"] = int(expected_total_credits)
         if not publish:
             payload["publish"] = False
         if not generate or not publish:
             payload["generate"] = False
         resp = self._http.post("/api/v1/dmgen/assemble/", json=payload)
         if resp.status_code == 409:
-            raise AssemblyRefused(409, _body(resp), _server_said(_body(resp), "Assembly refused."))
+            body = _body(resp)
+            if isinstance(body, dict) and body.get("error_type") == "cost_above_expected":
+                total, expected = body.get("total_credits"), body.get("expected_total_credits")
+                figures = (f" at {total} credits, more than the {expected} the person saw"
+                           if isinstance(total, int) and isinstance(expected, int) else " above the total the person saw")
+                raise AssemblyRefused(409, body, (
+                    f"Nothing was built or charged: the server prices this run{figures}. "
+                    "Estimate again and show the person the new total before building."))
+            raise AssemblyRefused(409, body, _server_said(body, "Assembly refused."))
         self._raise(resp)
         data = _body(resp)
         data = dict(data) if isinstance(data, dict) else {"result": data}

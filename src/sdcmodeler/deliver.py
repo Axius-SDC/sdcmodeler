@@ -261,7 +261,8 @@ def run(client: SDCStudioClient, tree: dict[str, Any], title: str, the_plan: dic
                          "plan again and show the person the new total.")
 
     build = client.assemble(title, tree, description=description, estimate_id=the_plan["estimate_id"],
-                            publish=True, generate=True, deliver=the_plan["deliver"] if server else None)
+                            publish=True, generate=True, deliver=the_plan["deliver"] if server else None,
+                            expected_total_credits=the_plan["total_credits"] if server else None)
     if build.get("mode") == "mixed" and build.get("job_ct_id"):
         try:
             build["job"] = client.wait_for_job(build["job_ct_id"], timeout=timeout)

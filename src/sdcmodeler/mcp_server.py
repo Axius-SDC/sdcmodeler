@@ -336,7 +336,8 @@ def _handle_build_model(args: dict) -> Any:
     generate = generate and publish
     result = get_client().assemble(title, tree, description=_string(args, "description"),
                                    contextual=_object(args, "contextual"), estimate_id=estimate_id,
-                                   publish=publish, generate=generate)
+                                   publish=publish, generate=generate,
+                                   expected_total_credits=shown["total_credits"])
     result["estimate"] = current
     result["requested"] = {"publish": publish, "generate": generate}
     if result.get("mode") == "mixed":

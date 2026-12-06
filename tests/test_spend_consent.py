@@ -111,3 +111,31 @@ def test_confirm_charge_true_is_consent(server, tmp_path):
     server.on("GET", "https://storage.example/app.zip", body=b"PK")
     out, err = call("generate_app", {"ct_id": "m1", "confirm_charge": True})
     assert err is None and out["charged"] is True
+
+
+def test_build_model_sends_the_total_the_person_saw(server):
+    priced(server, 700)
+    est, _ = call("estimate_model", {"title": "Vitals", "tree": TREE})
+    built, err = call("build_model", {"estimate_id": est["estimate_id"], "title": "Vitals", "tree": TREE})
+    assert err is None and json.loads(assembles(server)[-1].content)["expected_total_credits"] == 700
+
+
+@pytest.mark.parametrize("body,figures", [
+    ({"error": "x", "error_type": "cost_above_expected", "total_credits": 7000, "expected_total_credits": 700}, True),
+    ({"error": "x", "error_type": "cost_above_expected", "total_credits": "7000"}, False),
+])
+def test_a_server_refusal_above_the_shown_total_says_estimate_again(server, body, figures):
+    priced(server, 700)
+    server.on("POST", "/api/v1/dmgen/assemble/", status=409, body=body)
+    est, _ = call("estimate_model", {"title": "Vitals", "tree": TREE})
+    _, err = call("build_model", {"estimate_id": est["estimate_id"], "title": "Vitals", "tree": TREE})
+    assert "Nothing was built or charged" in err and "Estimate again" in err
+    assert ("7000 credits, more than the 700" in err) is figures
+
+
+def test_a_server_that_ignores_the_total_still_builds(server):
+    """An older server drops the unknown field; the build goes ahead as before."""
+    priced(server, 700)
+    est, _ = call("estimate_model", {"title": "Vitals", "tree": TREE})
+    built, err = call("build_model", {"estimate_id": est["estimate_id"], "title": "Vitals", "tree": TREE})
+    assert err is None and built["ct_id"] == "m1"
