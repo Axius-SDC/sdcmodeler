@@ -137,6 +137,7 @@ def test_a_server_run_sends_deliver_and_downloads_what_the_server_made(fake, tmp
     assert out["mode"] == "server" and out["failed"] == {} and out["deliver_charged_credits"] == 1500
     assert body_of(assembled(fake)[-1])["deliver"] == ["package", "kit"]
     assert body_of(assembled(fake)[-1])["estimate_id"] == p["estimate_id"]
+    assert body_of(assembled(fake)[-1])["expected_total_credits"] == p["total_credits"]
     assert (tmp_path / "dm-m1.zip").exists()
     assert len(list((tmp_path / "app" / "supabase" / "migrations").glob("*_sdc_dm_m1.sql"))) == 1
 
