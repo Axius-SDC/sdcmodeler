@@ -6,6 +6,43 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.9.1] - 2026-12-06
+
+### Changed
+
+- **Files are written only where they are sent.**
+  - A Supabase kit writes only under `supabase/functions/_shared/sdc/` and `supabase/functions/gate/`, with plain
+    relative paths and no symbolic link below the project. Every path is checked before the first write, so a
+    refused kit writes nothing. A migration name must be one `.sql` file name.
+  - A downloaded package, application or artifact is saved under the server's file name only when it is one plain
+    file name; otherwise under sdcmodeler's own (`package-<ct_id>.zip`, `app-<ct_id>.zip`, `dm-<ct_id>.<kind>`).
+    The file is opened without following a link. The returned `path` is always where the file is.
+- **`build_model` holds to the estimate shown.** It builds only with an estimate made with the same `publish`
+  setting, and refuses when the total differs from the one the person saw, as `build_and_deliver` and
+  `translate_model` already did. `publish` and `generate` must be booleans.
+- **`build_model` and server-funded `build_and_deliver` runs send the total the person saw**
+  (`expected_total_credits`, SDCStudio 4.30.9), so the server refuses a run that would cost more before anything
+  is funded; a refusal says to estimate again. Older servers ignore the field.
+- **`confirm_charge` must be `true`** in `generate_app` and `add_supabase_kit`; any other value is refused.
+- **The client-side key limit counts reserved credits**, as the run path already did.
+- **Server text is quoted in more places.**
+  - The `wallet` and `add_supabase_kit` results are quoted, with the notice.
+  - Catalog pages quote their own fields; the catalog notice is always sdcmodeler's.
+  - Strings where SDCStudio gives objects (catalog results, components, the entry lists) go under `user_text`, cut
+    to the limit, as does a server's own `user_text`.
+  - Fields named like sdcmodeler's own are never taken from the server's answer.
+  - `build_model`'s next step names a job id or Bench link only when it has its shape and the link is on the
+    deployment; a problem's path and ct_id are quoted unless they have their shape.
+  - Error text is read from `error`, `detail`, `reason` or `message`; a value that is not a string is shown as JSON.
+- **Ids are checked before they go into a route.** A `ct_id`, `job_ct_id` or artifact kind that is not an id is
+  refused before any request.
+- The translation summary says how many unanchored values it left out after the first ten.
+- Over stdio a JSON-RPC response sent to the server is not answered, as over HTTP, and a batch is refused in the
+  same words on both transports.
+- SECURITY.md describes `--http` and lists 4.9.x as supported.
+
+The manifest hash changes: the `publish` descriptions of `estimate_model` and `build_model`, and the `wallet` and `add_supabase_kit` descriptions, changed.
+
 ## [4.9.0] - 2026-12-03
 
 ### Added
