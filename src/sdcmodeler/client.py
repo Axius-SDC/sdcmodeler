@@ -267,7 +267,7 @@ class SDCStudioClient:
 
     def download_artifact(self, ct_id: str, kind: str, dest_dir: str | Path) -> Path:
         """Save one artifact of a published model (``xsd``, ``xml``, ``json``, ``jsonld``, ``html``, ``ttl``, ``shacl``, ``gql``, ``zip``) and return its path."""
-        content, name = self._fetch_bytes(f"/api/v1/catalog/dm/{segment(ct_id)}/{segment(kind, "kind")}/")
+        content, name = self._fetch_bytes(f"/api/v1/catalog/dm/{segment(ct_id)}/{segment(kind, 'kind')}/")
         return _save(dest_dir, name, f"dm-{ct_id}.{kind}", content)
 
     # ------------------------------------------------------------------ the modeler (key)
