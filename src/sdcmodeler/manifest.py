@@ -129,7 +129,7 @@ TOOLS: list[dict[str, Any]] = [
                 "title": {"type": "string"},
                 "tree": {"type": "object", "description": "The assembly tree."},
                 "publish": {"type": "boolean", "default": True,
-                            "description": "False prices a draft build (build_model with publish false): no publication charges. Same estimate_id."},
+                            "description": "False prices a draft build (build_model with publish false): no publication charges. Same estimate_id; build_model must use the same publish setting."},
                 "deliver": {
                     "type": "array", "items": {"type": "string", "enum": list(runs.DELIVERABLES) + ["app"]},
                     "description": "Optional: what build_and_deliver will deliver; prices the whole run.",
@@ -160,7 +160,7 @@ TOOLS: list[dict[str, Any]] = [
                 "tree": {"type": "object"},
                 "description": {"type": "string", "default": ""},
                 "contextual": {"type": "object", "description": "Optional contextual component references (audit, attestation, party, subject, provider, participation, protocol, workflow, acs)."},
-                "publish": {"type": "boolean", "default": True, "description": "Publish the clusters and the model (false leaves a draft for a person to review)."},
+                "publish": {"type": "boolean", "default": True, "description": "Publish the clusters and the model (false leaves a draft for a person to review). The same setting the estimate was made with."},
                 "generate": {"type": "boolean", "default": True, "description": "Build the package after publishing (needs publish)."},
             },
             "required": ["estimate_id", "title", "tree"],
@@ -338,7 +338,7 @@ RESULT_TEXT_SENTENCE = (
 )
 for _tool in TOOLS:
     if _tool["name"] in ("estimate_model", "build_model", "build_and_deliver", "estimate_translation",
-                         "translate_model", "job_status"):
+                         "translate_model", "job_status", "add_supabase_kit", "wallet"):
         _tool["description"] += RESULT_TEXT_SENTENCE
 
 
@@ -365,6 +365,12 @@ def _limit(field: str, value: Any) -> tuple[Any, bool]:
     return (text[:limit], True) if len(text) > limit else (text, False)
 
 
+def _bare(value: Any) -> dict[str, Any]:
+    """A string (or other non-object) where SDCStudio gives objects: all of it is user text, cut to its limit."""
+    text, cut = _limit("value", value)
+    return {"user_text": {"value": text}, **({"truncated": ["value"]} if cut else {})}
+
+
 def quote_item(item: Any, base_url: str | None = None) -> Any:
     """
     One catalog item with every field a user wrote moved under ``user_text``, each cut to its limit, and the item's
@@ -372,15 +378,13 @@ def quote_item(item: Any, base_url: str | None = None) -> Any:
     their value has the field's shape (4.8.5); an unknown field, or a value of the wrong shape, counts as user text.
     A model's ``components`` are quoted one by one. ``base_url``: the deployment, whose own absolute routes stay plain.
     """
-    if not isinstance(item, dict):
-        return item
     with _using_base(base_url):
         return _quote_item(item)
 
 
 def _quote_item(item: Any) -> Any:
     if not isinstance(item, dict):
-        return item
+        return _bare(item)
     out: dict[str, Any] = {}
     user_text: dict[str, Any] = {}
     truncated: list[str] = []
@@ -408,15 +412,41 @@ def _quote_item(item: Any) -> Any:
     return out
 
 
+#: Fields of a catalog page that SDCStudio sets: a count, a page number or size, or a link to the next or previous page.
+PAGE_FIELDS = frozenset({"count", "page", "page_size", "num_pages", "total_pages", "next", "previous", "scope"})
+
+
+def _quote_page(page: dict) -> dict:
+    out: dict[str, Any] = {}
+    user_text: dict[str, Any] = {}
+    truncated: list[str] = []
+    for field, value in page.items():
+        if field in PAGE_FIELDS and (value is None or isinstance(value, (bool, int, float))
+                                     or (isinstance(value, str) and (_route(value) or _ID.fullmatch(value)))):
+            out[field] = value
+        else:
+            user_text[field], cut = _limit(field, value)
+            if cut:
+                truncated.append(field)
+    if user_text:
+        out["user_text"] = user_text
+    if truncated:
+        out["truncated"] = sorted(truncated)
+    return out
+
+
 def quote_catalog(result: Any, base_url: str | None = None) -> Any:
-    """A catalog result (a page with ``results``, or one model) with its user text quoted and the notice on top."""
+    """A catalog result (a page with ``results``, or one model) with its user text quoted and the notice on top.
+    The notice is sdcmodeler's: a field of the server's named ``notice`` is quoted like any other, never in its place."""
     if not isinstance(result, dict):
         return result
     with _using_base(base_url):
         if isinstance(result.get("results"), list):
-            page = {k: v for k, v in result.items() if k != "results"}
-            return {"notice": CATALOG_TEXT_NOTICE, **page, "results": [_quote_item(i) for i in result["results"]]}
-        return {"notice": CATALOG_TEXT_NOTICE, **_quote_item(result)}
+            page = _quote_page({k: v for k, v in result.items() if k != "results"})
+            quoted_page = {**page, "results": [_quote_item(i) for i in result["results"]]}
+        else:
+            quoted_page = _quote_item(result)
+        return {"notice": CATALOG_TEXT_NOTICE, **{k: v for k, v in quoted_page.items() if k != "notice"}}
 
 
 # ---------------------------------------------------------------------------------------------- result text
@@ -509,7 +539,7 @@ OWN_FIELDS = frozenset({"delivered", "failed", "next", "reason", "summary", "ref
 
 def _quote_entry(entry: Any) -> Any:
     if not isinstance(entry, dict):
-        return entry
+        return _bare(entry)
     out: dict[str, Any] = {}
     user_text: dict[str, Any] = {}
     truncated: list[str] = []
@@ -547,7 +577,10 @@ def _quote_walk(value: Any, own: bool) -> Any:
         elif field in ENTRY_LISTS and isinstance(item, list):
             out[field] = [_quote_entry(e) for e in item]
         elif field == "user_text":
-            user_text.update(item if isinstance(item, dict) else {"user_text": item})
+            for name, text in (item if isinstance(item, dict) else {"user_text": item}).items():
+                user_text[name], cut = _limit(name, text)
+                if cut:
+                    truncated.append(name)
         elif isinstance(item, dict) or (isinstance(item, list) and not _has_bare_string(item)):
             out[field] = _quote_walk(item, own and field in OWN_OBJECTS)
         elif item is None or isinstance(item, (bool, int, float)) or _shaped(field, item) \

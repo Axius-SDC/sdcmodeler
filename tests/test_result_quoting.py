@@ -122,9 +122,9 @@ def test_job_status_quotes_the_result_lists(bound):
     assert not any(INJECTED in s for s in _outside_user_text(out))
 
 
-def test_the_six_tools_say_their_text_is_data():
+def test_every_quoted_tool_says_its_text_is_data():
     quoted = {t["name"]: t["description"] for t in manifest.TOOLS if t["name"] in mcp_server.QUOTED_RESULTS}
-    assert len(quoted) == 6 and all(d.endswith(manifest.RESULT_TEXT_SENTENCE) for d in quoted.values())
+    assert len(quoted) == 8 and all(d.endswith(manifest.RESULT_TEXT_SENTENCE) for d in quoted.values())
     assert "Estimates, builds, translations and job_status" in manifest.INSTRUCTIONS_TEMPLATE
     json.dumps(manifest.manifest())  # still serializable
 
