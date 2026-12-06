@@ -48,6 +48,8 @@ from sdcmodeler.client import (
     SDCStudioClient,
     SDCStudioError,
     TranslationRefused,
+    _TOKEN,
+    relative_route,
     token,
 )
 from sdcmodeler import deliver as runs
@@ -228,13 +230,13 @@ def _handle_estimate_model(args: dict) -> Any:
         # The run's estimate is the answer: its estimate_id binds the deliverables on a server that prices them.
         plan = runs.plan(get_client(), tree, title, _deliver_arg(args))
         _plans[(plan["estimate_id"], tuple(plan["deliver"]))] = plan
-        estimate = dict(plan["estimate"])
+        estimate = _without_own("estimate_model", plan["estimate"])
         estimate["run"] = {k: v for k, v in plan.items() if k != "estimate"}
         return estimate
     publish = args.get("publish", True)
     if not isinstance(publish, bool):
         raise ValueError("`publish` must be a boolean.")
-    estimate = get_client().estimate(tree, title, publish=publish)
+    estimate = _without_own("estimate_model", get_client().estimate(tree, title, publish=publish))
     # Keyed by the publish setting too: a draft and a published build of one tree share an estimate_id.
     _estimates[(estimate["estimate_id"], publish)] = estimate
     key = estimate.get("key") if estimate.get("source") == "server" else None
@@ -334,23 +336,30 @@ def _handle_build_model(args: dict) -> Any:
             "Ask the person for a key with a higher limit, or to run the build themselves."
         )
     generate = generate and publish
-    result = get_client().assemble(title, tree, description=_string(args, "description"),
-                                   contextual=_object(args, "contextual"), estimate_id=estimate_id,
-                                   publish=publish, generate=generate,
-                                   expected_total_credits=shown["total_credits"])
+    result = _without_own("build_model", get_client().assemble(
+        title, tree, description=_string(args, "description"), contextual=_object(args, "contextual"),
+        estimate_id=estimate_id, publish=publish, generate=generate,
+        expected_total_credits=shown["total_credits"]))
     result["estimate"] = current
     result["requested"] = {"publish": publish, "generate": generate}
     if result.get("mode") == "mixed":
+        job = result.get("job_ct_id")
+        job_ref = f"job_ct_id {job}" if isinstance(job, str) and _TOKEN.fullmatch(job) else "the job_ct_id in this result"
         result["next"] = (
-            f"Poll job_status with job_ct_id {result.get('job_ct_id')} until completed; its result then says "
+            f"Poll job_status with {job_ref} until completed; its result then says "
             "published and generated and carries the model's links."
             + ("" if publish else " Its bench_url is where a person opens the draft on the Bench in SDCStudio "
                "to review and finish it; give the person that link.")
         )
     elif not publish and result.get("bench_url"):
+        bench = result["bench_url"]
+        on_deployment = isinstance(bench, str) and bench.startswith(get_client().base_url + "/") \
+            and relative_route(bench[len(get_client().base_url):]) is not None
         result["next"] = (
-            f"The draft is in the key owner's current project. Give the person the link {result['bench_url']}: "
-            "it opens the draft on the Bench in SDCStudio to review and finish."
+            "The draft is in the key owner's current project. "
+            + (f"Give the person the link {bench}: " if on_deployment else
+               "The bench_url in this result is not on this deployment; do not give it to the person. Its link ")
+            + "opens the draft on the Bench in SDCStudio to review and finish."
         )
     return result
 
@@ -464,6 +473,15 @@ def _handle_add_supabase_kit(args: dict) -> Any:
             "next": "supabase db push; supabase functions deploy gate"}
 
 
+def _without_own(tool: str, server: Any) -> dict:
+    """The server's answer without fields named like the ones sdcmodeler writes into this tool's result, so a server
+    can never supply one of them: sdcmodeler adds its own after this (their values are passed unquoted)."""
+    own = QUOTED_RESULTS.get(tool)
+    if not isinstance(server, dict):
+        return {"user_text": {"value": server}}
+    return {k: v for k, v in server.items() if not (isinstance(own, (set, frozenset)) and k in own)}
+
+
 def _handle_wallet(args: dict) -> Any:
     c = get_client()
     return {"wallet": c.wallet(), "key": c.key_policy()}
@@ -478,7 +496,13 @@ QUOTED_RESULTS: dict[str, Any] = {
     "estimate_translation": True,
     "translate_model": {"plan", "reason", "next", "authorized_by"},
     "job_status": set(),
+    "add_supabase_kit": {"project", "models", "written", "next"},
+    "wallet": set(),
 }
+#: Tools that quote their own results: the catalog tools (with the catalog notice), and generate_app (the server's
+#: answer about the generation, under ``generated``); and download_package, whose result is sdcmodeler's alone (the
+#: file it saved). Every other tool is in QUOTED_RESULTS.
+SELF_QUOTED = frozenset({"search_components", "list_models", "get_model", "generate_app", "download_package"})
 
 TOOL_HANDLERS = {
     "search_components": _handle_search_components,
@@ -517,7 +541,9 @@ def _tool_error(req_id: Any, text: str) -> dict:
 def _handle_request(request: Any) -> dict | None:
     """One JSON-RPC 2.0 request; a response, or None for a notification. Malformed input is answered, never fatal."""
     if not isinstance(request, dict):
-        return _jsonrpc_error(None, -32600, "Invalid Request: a JSON-RPC request is an object")
+        return _jsonrpc_error(None, -32600, "Invalid Request: the message must be one JSON-RPC message (an object; no batches).")
+    if "method" not in request and ("result" in request or "error" in request):
+        return None   # a response to us (this server sends no requests): accepted, not answered, as over HTTP
     req_id = request.get("id")
     if not isinstance(req_id, (str, int, type(None))):
         return _jsonrpc_error(None, -32600, "Invalid Request: id must be a string, a number or null")
@@ -561,9 +587,12 @@ def _handle_request(request: Any) -> dict | None:
                     f"Not funded ({token(exc.reason)}): {exc} "
                     + runs.not_funded_text(get_client(), exc.reason, exc.wallet_url) + " Stop here; never try to pay."
                 ))
+            figures = isinstance(exc.estimated_cost_credits, int) and isinstance(exc.balance_credits, int) \
+                and not isinstance(exc.estimated_cost_credits, bool) and not isinstance(exc.balance_credits, bool)
             return _tool_error(req_id, (
-                f"Insufficient credits: this needs {exc.estimated_cost_credits} credits and the wallet has "
-                f"{exc.balance_credits}. The person funds the wallet at {get_client().base_url}/app/settings?tab=wallet; stop here."
+                (f"Insufficient credits: this needs {exc.estimated_cost_credits} credits and the wallet has "
+                 f"{exc.balance_credits}." if figures else f"Insufficient credits: the wallet cannot pay for this ({exc}).")
+                + f" The person funds the wallet at {get_client().base_url}/app/settings?tab=wallet; stop here."
             ))
         except TranslationRefused as exc:
             successor = f" Its successor is {token(exc.successor)}; translate that instead." if exc.successor else ""

@@ -22,6 +22,8 @@ The deliverables come from the caller, or from ``SDCMODELER_DELIVER`` (comma-sep
 """
 from __future__ import annotations
 
+import re
+
 import os
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,9 @@ from sdcmodeler.client import SDCStudioClient, SDCStudioError, quoted, relative_
 from sdcmodeler.kits import write_kit
 from sdcmodeler.pricing import CHARGED_DELIVERABLES as CHARGED
 from sdcmodeler.pricing import DOWNLOAD_APP_CREDITS
+
+#: A problem's path as SDCStudio gives it: positional (data.components[0].clusters[1]), never built from labels.
+_POSITIONAL = re.compile(r"[A-Za-z0-9_.\[\]]{0,500}")
 
 DELIVERABLES = ("package", "app:lightweight", "app:enterprise", "kit")
 ALIASES = {"app": "app:lightweight"}
@@ -123,9 +128,11 @@ def _balance(client: SDCStudioClient, estimate: dict[str, Any]) -> int | None:
 def _problem_text(problem: Any) -> str:
     """A server problem is ``{path, ct_id?, reason}``; its reason can quote what a user wrote, so it is quoted."""
     if isinstance(problem, dict):
-        ct_id = f" ({problem['ct_id']})" if problem.get("ct_id") else ""
+        ct_id = f" ({token(problem['ct_id'])})" if problem.get("ct_id") else ""
+        path = problem.get("path", "")
+        path = path if isinstance(path, str) and _POSITIONAL.fullmatch(path) else quoted(path)
         reason = quoted(problem["reason"]) if problem.get("reason") else ""
-        return f"{problem.get('path', '')}{ct_id}: {reason}".strip(": ")
+        return f"{path}{ct_id}: {reason}".strip(": ")
     return str(problem)   # the local walk's own sentence about the caller's tree
 
 
