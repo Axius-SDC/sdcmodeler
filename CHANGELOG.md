@@ -6,8 +6,15 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.10.0] - 2026-12-07
+
+An estimate covers the run's `publish` and `generate` settings, matching SDCStudio 4.30.13. Builds with
+`sdcmodeler build --no-generate`, or MCP `build_model` with `generate: false`, that pass an `estimate_id` need
+4.10.0 once SDCStudio 4.30.13 is live: estimate them again with `estimate --no-generate` or `estimate_model` with
+`generate: false`. Default and draft builds are unaffected.
+
 ### Changed
-- An estimate covers the run's `publish` and `generate` settings, as SDCStudio's does after 4.30.12: the
+- An estimate covers the run's `publish` and `generate` settings, as SDCStudio's does from 4.30.13: the
   `estimate_id` of a draft, or of a published build without the package, differs from a default run's. A default
   run's id is unchanged.
   - `client.estimate(..., generate=False)` sends `generate: false`; the local estimate binds both settings the same way.

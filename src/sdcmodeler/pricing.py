@@ -72,7 +72,7 @@ def estimate_tree(tree: dict[str, Any], title: str = "", deliver: list[str] | No
 
     ``publish`` False (a draft build) leaves out the publication charges. ``publish`` and ``generate``
     (which counts only with ``publish``) join the id when the run does not both publish and generate, as
-    SDCStudio's ``estimate_id_for`` does after 4.30.12; a default run's id is unchanged.
+    SDCStudio's ``estimate_id_for`` does from 4.30.13; a default run's id is unchanged.
     """
     reuse: list = []
     mint: list = []
