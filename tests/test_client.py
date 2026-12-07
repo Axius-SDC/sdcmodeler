@@ -173,6 +173,17 @@ def test_a_draft_estimate_sends_publish_false_and_a_published_one_leaves_it_out(
     assert "publish" not in body_of(fake.calls[-1])
 
 
+def test_an_estimate_without_the_package_sends_generate_false(fake):
+    fake.on("POST", "/api/v1/dmgen/assemble/estimate/", body={"estimate_id": "x", "total_credits": 600, "problems": []})
+    c = fake.client()
+    c.estimate({"label": "R", "components": [], "clusters": []}, "R", generate=False)
+    assert body_of(fake.calls[-1])["generate"] is False and "publish" not in body_of(fake.calls[-1])
+    c.estimate({"label": "R", "components": [], "clusters": []}, "R", publish=False)
+    assert body_of(fake.calls[-1])["generate"] is False and body_of(fake.calls[-1])["publish"] is False
+    c.estimate({"label": "R", "components": [], "clusters": []}, "R")
+    assert "generate" not in body_of(fake.calls[-1])
+
+
 def test_a_drafts_bench_url_comes_back_as_a_full_url(fake):
     fake.on("GET", "/api/v1/auth/modeler/", body={"project_ct_id": "p1"})
     fake.on("POST", "/api/v1/dmgen/assemble/", body={"ct_id": "m1", "published": False, "bench_url": "/app/models/bench/m1"})

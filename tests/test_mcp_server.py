@@ -127,11 +127,19 @@ def test_job_status_takes_the_job_id(bound):
 
 def test_build_model_passes_the_flags_and_names_what_to_poll(bound):
     bound.on("POST", "/api/v1/dmgen/assemble/", status=202, body={"status": "processing", "job_ct_id": "j9", "data_source_ct_id": "ds"})
-    est, _ = call("estimate_model", {"title": "Vitals", "tree": TREE})
+    est, _ = call("estimate_model", {"title": "Vitals", "tree": TREE, "generate": False})
     built, _ = call("build_model", {"estimate_id": est["estimate_id"], "title": "Vitals", "tree": TREE, "generate": False})
     sent = json.loads([c for c in bound.calls if c.url.path.endswith("/assemble/")][-1].content)
     assert sent["generate"] is False and "publish" not in sent
     assert built["requested"] == {"publish": True, "generate": False} and "j9" in built["next"]
+
+
+def test_build_model_needs_an_estimate_made_with_the_same_generate(bound):
+    est, _ = call("estimate_model", {"title": "Vitals", "tree": TREE})
+    _, err = call("build_model", {"estimate_id": est["estimate_id"], "title": "Vitals", "tree": TREE, "generate": False})
+    assert "generate false" in err and "estimate_model" in err
+    sent = [json.loads(c.content) for c in bound.calls if c.url.path.endswith("/assemble/estimate/")]
+    assert all("generate" not in body for body in sent[:1]), "a default estimate leaves generate out"
 
 
 def test_download_package_fetches_a_private_models_package_with_the_key(bound, tmp_path):

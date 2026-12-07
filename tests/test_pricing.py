@@ -46,7 +46,24 @@ def test_the_title_is_trimmed_before_hashing_as_the_server_does():
     assert estimate_tree(TREE, "  Vitals ")["estimate_id"] == estimate_tree(TREE, "Vitals")["estimate_id"]
 
 
-def test_a_draft_build_leaves_out_publication_and_keeps_the_id():
+def test_a_draft_build_leaves_out_publication_and_has_its_own_id():
     draft, published = estimate_tree(TREE, "Vitals", publish=False), estimate_tree(TREE, "Vitals")
     assert (draft["publish_credits"], draft["total_credits"]) == (0, 800)
-    assert draft["estimate_id"] == published["estimate_id"]
+    assert draft["estimate_id"] != published["estimate_id"]
+
+
+def test_the_id_covers_publish_and_generate_as_the_server_does():
+    import hashlib
+    import json
+
+    def server(body):
+        return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:12]
+
+    plain = {"title": "Vitals", "tree": TREE}
+    # A default run hashes as it always has; the settings join only when they are not the defaults.
+    assert estimate_tree(TREE, "Vitals")["estimate_id"] == server(plain)
+    assert estimate_tree(TREE, "Vitals", generate=False)["estimate_id"] == server({**plain, "publish": True, "generate": False})
+    assert estimate_tree(TREE, "Vitals", publish=False)["estimate_id"] == server({**plain, "publish": False, "generate": False})
+    # generate counts only with publish: a draft is never generated.
+    assert (estimate_tree(TREE, "Vitals", publish=False, generate=True)["estimate_id"]
+            == estimate_tree(TREE, "Vitals", publish=False, generate=False)["estimate_id"])
