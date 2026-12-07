@@ -233,12 +233,11 @@ def _handle_estimate_model(args: dict) -> Any:
         estimate = _without_own("estimate_model", plan["estimate"])
         estimate["run"] = {k: v for k, v in plan.items() if k != "estimate"}
         return estimate
-    publish = args.get("publish", True)
-    if not isinstance(publish, bool):
-        raise ValueError("`publish` must be a boolean.")
-    estimate = _without_own("estimate_model", get_client().estimate(tree, title, publish=publish))
-    # Keyed by the publish setting too: a draft and a published build of one tree share an estimate_id.
-    _estimates[(estimate["estimate_id"], publish)] = estimate
+    publish = _boolean(args, "publish", True)
+    generate = _boolean(args, "generate", True) and publish
+    estimate = _without_own("estimate_model", get_client().estimate(tree, title, publish=publish, generate=generate))
+    # Keyed by the settings too, so build_model follows an estimate made for the same kind of run.
+    _estimates[(estimate["estimate_id"], publish, generate)] = estimate
     key = estimate.get("key") if estimate.get("source") == "server" else None
     if key and key.get("remaining_credits") is not None:
         estimate["key_remaining_credits"] = key["remaining_credits"]
@@ -313,14 +312,14 @@ def _handle_build_model(args: dict) -> Any:
     title = _string(args, "title", required=True)
     tree = _object(args, "tree", required=True)
     publish = _boolean(args, "publish", True)
-    generate = _boolean(args, "generate", True)
-    current = get_client().estimate(tree, title, publish=publish)
-    shown = _estimates.get((estimate_id, publish))
+    generate = _boolean(args, "generate", True) and publish
+    current = get_client().estimate(tree, title, publish=publish, generate=generate)
+    shown = _estimates.get((estimate_id, publish, generate))
     if shown is None or current["estimate_id"] != estimate_id:
         raise ValueError(
             "build_model needs the estimate_id that estimate_model returned for this exact title and tree, "
-            f"estimated with publish {str(publish).lower()}, in this session; run estimate_model with the same "
-            "publish setting, show the person the cost, then build."
+            f"estimated with publish {str(publish).lower()} and generate {str(generate).lower()}, in this session; "
+            "run estimate_model with the same settings, show the person the cost, then build."
         )
     if current["total_credits"] != shown["total_credits"]:
         raise ValueError(
@@ -335,7 +334,6 @@ def _handle_build_model(args: dict) -> Any:
             f"This key may still spend {remaining} credits and the build needs {current['total_credits']}. "
             "Ask the person for a key with a higher limit, or to run the build themselves."
         )
-    generate = generate and publish
     result = _without_own("build_model", get_client().assemble(
         title, tree, description=_string(args, "description"), contextual=_object(args, "contextual"),
         estimate_id=estimate_id, publish=publish, generate=generate,
