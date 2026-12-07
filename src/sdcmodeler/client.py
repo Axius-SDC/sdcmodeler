@@ -328,7 +328,7 @@ class SDCStudioClient:
 
         ``publish`` False prices a draft build: no publication charges (SDCStudio 4.28.0). ``generate`` False
         is a published build without a package. Each is sent only when False, and the server's
-        ``estimate_id`` covers both (SDCStudio after 4.30.12), so ``assemble`` must be called with the same
+        ``estimate_id`` covers both (SDCStudio 4.30.13), so ``assemble`` must be called with the same
         ``publish`` and ``generate``. A default run's ``estimate_id`` is unchanged.
         """
         local = pricing.estimate_tree(tree, title, deliver, publish, generate)
