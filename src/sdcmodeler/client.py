@@ -310,7 +310,7 @@ class SDCStudioClient:
     # ------------------------------------------------------------------ building
 
     def estimate(self, tree: dict[str, Any], title: str = "", *, allow_retired: bool = False,
-                 deliver: list[str] | None = None, publish: bool = True) -> dict[str, Any]:
+                 deliver: list[str] | None = None, publish: bool = True, generate: bool = True) -> dict[str, Any]:
         """
         What the assembly would reuse, mint and cost.
 
@@ -326,10 +326,12 @@ class SDCStudioClient:
         answers ``deliver_credits``, ``build_credits``, ``will_publish``, ``funding`` and ``auto_spend``;
         an older one ignores ``deliver`` and answers the build alone, without those fields.
 
-        ``publish`` False prices a draft build: no publication charges (SDCStudio 4.28.0). It is sent only
-        when False and never changes the ``estimate_id``.
+        ``publish`` False prices a draft build: no publication charges (SDCStudio 4.28.0). ``generate`` False
+        is a published build without a package. Each is sent only when False, and the server's
+        ``estimate_id`` covers both (SDCStudio after 4.30.12), so ``assemble`` must be called with the same
+        ``publish`` and ``generate``. A default run's ``estimate_id`` is unchanged.
         """
-        local = pricing.estimate_tree(tree, title, deliver, publish)
+        local = pricing.estimate_tree(tree, title, deliver, publish, generate)
         if not self.api_key:
             local["source"] = "local"
             return local
@@ -340,6 +342,8 @@ class SDCStudioClient:
             payload["deliver"] = list(deliver)
         if not publish:
             payload["publish"] = False
+        if not generate or not publish:
+            payload["generate"] = False
         resp = self._http.post("/api/v1/dmgen/assemble/estimate/", json=payload)
         if resp.status_code == 404:
             local["source"] = "local"

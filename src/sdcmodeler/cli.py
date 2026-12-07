@@ -108,12 +108,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("estimate", help="what an assembly tree would reuse, mint and cost (no call that spends)")
     s.add_argument("tree", help="JSON file: {label, components: [...], clusters: [...]}"); s.add_argument("--title", default="")
-    s.add_argument("--draft", action="store_true", help="price a draft build (build --draft): no publication charges; same estimate id")
-    s.set_defaults(func=lambda c, a: c.estimate(_load_tree(a.tree), a.title, publish=not a.draft))
+    s.add_argument("--draft", action="store_true", help="price a draft build (build --draft): no publication charges")
+    s.add_argument("--no-generate", action="store_true", help="price a build without the package (build --no-generate)")
+    s.set_defaults(func=lambda c, a: c.estimate(_load_tree(a.tree), a.title, publish=not a.draft,
+                                                generate=not a.no_generate))
 
     s = sub.add_parser("build", help="assemble (and, with every leaf existing, publish and generate) a model; spends credits")
     s.add_argument("tree"); s.add_argument("--title", required=True); s.add_argument("--description", default="")
-    s.add_argument("--estimate-id", default=None, help="the id `estimate` printed; the server refuses a build whose tree changed since")
+    s.add_argument("--estimate-id", default=None, help="the id `estimate` printed, with the same --draft and --no-generate; "
+                                                        "the server refuses a build whose tree or settings changed since")
     s.add_argument("--draft", action="store_true", help="do not publish (nothing is generated either)")
     s.add_argument("--no-generate", action="store_true", help="publish without building the package")
     s.add_argument("--wait", action="store_true", help="on the mixed path, poll the job until it completes or fails")

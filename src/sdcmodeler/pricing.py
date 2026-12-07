@@ -54,7 +54,7 @@ def _walk(node: dict[str, Any], path: str, reuse: list, mint: list, problems: li
 
 
 def estimate_tree(tree: dict[str, Any], title: str = "", deliver: list[str] | None = None,
-                  publish: bool = True) -> dict[str, Any]:
+                  publish: bool = True, generate: bool = True) -> dict[str, Any]:
     """
     Resolve an assembly tree into what is reused, what would be minted, and the cost in credits.
 
@@ -70,8 +70,9 @@ def estimate_tree(tree: dict[str, Any], title: str = "", deliver: list[str] | No
     ``deliver``, ``deliver_credits`` and ``build_credits``, with
     ``total_credits`` covering both.
 
-    ``publish`` False (a draft build) leaves out the publication charges; it never joins the id, as on
-    the server (SDCStudio 4.28.0).
+    ``publish`` False (a draft build) leaves out the publication charges. ``publish`` and ``generate``
+    (which counts only with ``publish``) join the id when the run does not both publish and generate, as
+    SDCStudio's ``estimate_id_for`` does after 4.30.12; a default run's id is unchanged.
     """
     reuse: list = []
     mint: list = []
@@ -85,6 +86,10 @@ def estimate_tree(tree: dict[str, Any], title: str = "", deliver: list[str] | No
     body: dict[str, Any] = {"title": title, "tree": tree}
     if deliver:
         body["deliver"] = list(deliver)
+    generate = bool(generate) and bool(publish)
+    if not (publish and generate):
+        body["publish"] = bool(publish)
+        body["generate"] = generate
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), default=str)
     build_credits = ASSEMBLE_MODEL_CREDITS + mint_credits + publish_credits
     deliver_credits = DOWNLOAD_APP_CREDITS if any(d in CHARGED_DELIVERABLES for d in deliver or []) else 0
