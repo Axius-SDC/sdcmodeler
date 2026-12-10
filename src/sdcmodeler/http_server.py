@@ -1,5 +1,6 @@
 """
-``sdcmodeler mcp --http``: the same MCP server over Streamable HTTP (MCP 2025-11-25), locked down by default (4.9.0).
+``sdcmodeler mcp --http``: the same MCP server over Streamable HTTP, locked down by default (4.9.0), serving both
+protocol eras: MCP 2026-07-28 statelessly, and the 2025-11-25 (or 2025-06-18) ``initialize`` handshake.
 
 - It listens on 127.0.0.1. Listening on any other address needs ``--expose``; it then speaks plain HTTP, so put a
   TLS proxy in front of it.
@@ -9,13 +10,24 @@
 - A request with an ``Origin`` header is served only when that origin is listed with ``--allow-origin``; any other
   (``null`` included) gets 403. CORS headers go only to a listed origin, never ``*``. On 127.0.0.1 the ``Host`` header
   must name the loopback address too, so a web page cannot reach the server through DNS rebinding.
-- One endpoint, ``POST /mcp``, answering each request with one JSON object (no SSE stream: ``GET`` gets 405).
+- One endpoint, ``POST /mcp``, answering each request with one JSON object (no SSE stream: ``GET`` and ``DELETE`` get
+  405). No session id is ever minted; an ``Mcp-Session-Id`` header is ignored.
+
+Which era a request is in is read from that request alone (``check_era``): one that carries
+``io.modelcontextprotocol/protocolVersion`` in its ``_meta``, or ``MCP-Protocol-Version: 2026-07-28``, follows
+2026-07-28's rules (``server/discover``; the ``MCP-Protocol-Version``, ``Mcp-Method`` and ``Mcp-Name`` headers must match
+the body; ``resultType`` and ``serverInfo`` on every result); any other is a 2025-11-25 request, as before. The era
+decides only the protocol's shape. Every tool call goes through ``mcp_server._handle_request``, the same handlers and
+the same estimate, key-limit and never-pay rules as stdio, so no rule can be skipped by choosing the other era. The
+server asks a client for nothing (no elicitation, no tasks): a spending tool still takes the estimate_id that was shown.
 
 Tools that write files (download_package, generate_app, add_supabase_kit, build_and_deliver) write on the machine
 running this server, inside its ``--output-dir``.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import ipaddress
 import socket
@@ -46,7 +58,23 @@ MAX_BODY_BYTES = 1_048_576
 KEY_RE = re.compile(r"sdcs_[0-9a-f]{48}")
 AUTH_RE = re.compile(r"(?i:token|bearer) (\S+)")
 ORIGIN_RE = re.compile(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?|https?://\[[0-9A-Fa-f:.]+\](:\d{1,5})?")
-ALLOWED_HEADERS = "Authorization, Content-Type, Accept, MCP-Protocol-Version"
+ALLOWED_HEADERS = "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name"
+
+#: The stateless revision; the handshake revisions stay mcp_server's (stdio negotiates only those).
+MODERN = "2026-07-28"
+LEGACY_VERSIONS = mcp_server.SUPPORTED_PROTOCOL_VERSIONS
+SUPPORTED_VERSIONS = [MODERN, *reversed(LEGACY_VERSIONS)]
+VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
+CAPABILITIES_KEY = "io.modelcontextprotocol/clientCapabilities"
+SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
+HEADER_MISMATCH, UNSUPPORTED_VERSION = -32020, -32022
+#: Methods whose name or URI 2026-07-28 mirrors into Mcp-Name (only tools/call is served here).
+NAMED = {"tools/call": "name", "resources/read": "uri", "prompts/get": "name"}
+#: The 2026-07-28 methods served; anything else is 404 with -32601 (initialize and ping are gone in that revision).
+MODERN_METHODS = frozenset({"server/discover", "tools/list", "tools/call"})
+#: The tool list and instructions change only with an sdcmodeler release, and are the same for every key.
+LIST_TTL_MS = 300_000
+CACHE_SCOPE = "public"
 
 
 class ConfigError(ValueError):
@@ -112,6 +140,101 @@ class Settings:
 
 def _error_body(code: int, message: str) -> bytes:
     return json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": code, "message": message}}).encode()
+
+
+# ---------------------------------------------------------------------------------------------- protocol eras
+
+class RpcError(Exception):
+    """A JSON-RPC error answered with its own HTTP status (400 for the 2026-07-28 transport's refusals)."""
+
+    def __init__(self, code: int, message: str, status: int = 200, data: Any = None):
+        super().__init__(message)
+        self.code, self.message, self.status, self.data = code, message, status, data
+
+
+def server_info() -> dict:
+    return {"name": mcp_server.SERVER_NAME, "version": mcp_server.SERVER_VERSION}
+
+
+def _mismatch(name: str) -> RpcError:
+    return RpcError(HEADER_MISMATCH, f"Header mismatch: {name} is missing or does not match the request body", 400)
+
+
+def _unsupported(requested: Any) -> RpcError:
+    return RpcError(UNSUPPORTED_VERSION, "Unsupported protocol version", 400,
+                    {"supported": SUPPORTED_VERSIONS, "requested": str(requested)[:40]})
+
+
+def decode_header(value: str | None) -> str | None:
+    """A header value as sent, or decoded from the Base64 sentinel form ``=?base64?...?=``; None when undecodable."""
+    if value is None or not (value.startswith("=?base64?") and value.endswith("?=")):
+        return value
+    try:
+        return base64.b64decode(value[len("=?base64?"):-2], validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError):
+        return None
+
+
+def check_era(headers: Any, message: dict) -> tuple[str, dict]:
+    """``(era, client capabilities)`` for one JSON-RPC request, read from that request alone, or raise RpcError.
+
+    ``era`` is MODERN or "legacy". A legacy request's headers are not compared with its body (that revision does not
+    ask it); no rule below the adapter keys on a header either way, only on the request's own key."""
+    params = message.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    meta = meta if isinstance(meta, dict) else {}
+    header = headers.get("MCP-Protocol-Version")
+    version = meta.get(VERSION_KEY)
+    if version is None and header != MODERN:
+        if message.get("method") == "server/discover":
+            raise RpcError(-32602, f'server/discover needs _meta["{VERSION_KEY}"].', 400)
+        if header is not None and header not in LEGACY_VERSIONS:
+            raise _unsupported(header)
+        return "legacy", {}
+    if header is None or version is None or header != version:
+        raise _mismatch("MCP-Protocol-Version")
+    if version != MODERN:
+        raise _unsupported(version)
+    method = message.get("method")
+    if headers.get("Mcp-Method") != method:
+        raise _mismatch("Mcp-Method")
+    if method in NAMED:
+        name = params.get(NAMED[method])
+        if not isinstance(name, str) or decode_header(headers.get("Mcp-Name")) != name:
+            raise _mismatch("Mcp-Name")
+    capabilities = meta.get(CAPABILITIES_KEY)
+    if not isinstance(capabilities, dict):
+        raise RpcError(-32602, f'The request needs _meta["{CAPABILITIES_KEY}"].', 400)
+    return MODERN, capabilities
+
+
+def _discover() -> dict:
+    client = mcp_server.get_client()
+    return {"supportedVersions": SUPPORTED_VERSIONS, "capabilities": {"tools": {"listChanged": False}},
+            "instructions": mcp_server.instructions(client.base_url, bool(client.api_key)),
+            "ttlMs": LIST_TTL_MS, "cacheScope": CACHE_SCOPE}
+
+
+def dispatch_modern(message: dict, params: dict) -> dict:
+    """One 2026-07-28 request: the method decided here, the work done by the same handlers as the handshake era."""
+    method = message["method"]
+    if method not in MODERN_METHODS:
+        raise RpcError(-32601, f"Method not found: {method[:80]}", 404)
+    if method == "server/discover":
+        result = _discover()
+    else:
+        if method == "tools/call":
+            name = params.get("name")
+            if not isinstance(name, str) or name not in mcp_server.TOOL_HANDLERS:
+                raise RpcError(-32602, f"Unknown tool: {str(name)[:80]}")
+        response = mcp_server._handle_request(message)
+        if response is None or "error" in response:   # never None for a request; an error passes through as it is
+            err = (response or {}).get("error") or {"code": -32603, "message": "Internal error"}
+            raise RpcError(err["code"], err["message"], data=err.get("data"))
+        result = response["result"]
+        if method == "tools/list":
+            result = {**result, "ttlMs": LIST_TTL_MS, "cacheScope": CACHE_SCOPE}
+    return {"resultType": "complete", **result, "_meta": {SERVER_INFO_KEY: server_info()}}
 
 
 def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
@@ -192,11 +315,6 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                 self._refuse(401, "Unauthorized: send your SDCStudio API key as Authorization: Token sdcs_...",
                              {"WWW-Authenticate": 'Token realm="sdcmodeler", Bearer realm="sdcmodeler"'})
                 return
-            version = self.headers.get("MCP-Protocol-Version")
-            if version is not None and version not in mcp_server.SUPPORTED_PROTOCOL_VERSIONS:
-                self._refuse(400, f"Unsupported MCP-Protocol-Version {version[:40]!r}; this server speaks "
-                                  + ", ".join(mcp_server.SUPPORTED_PROTOCOL_VERSIONS) + ".")
-                return
             if self.headers.get("Transfer-Encoding"):
                 self._refuse(411, "Length required: send the body with Content-Length, not chunked.")
                 return
@@ -225,11 +343,35 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                 self._refuse(400, "The body must be one JSON-RPC message (an object; no batches).")
                 return
 
+            if "id" not in message or ("method" not in message and ("result" in message or "error" in message)):
+                # A notification, or a response to us (this server asks for nothing): accepted, no body, and nothing
+                # runs, so no tool can be reached without a request id and, in 2026-07-28, its checked headers.
+                self._send(202)
+                return
+            req_id = message.get("id")
+            req_id = req_id if isinstance(req_id, (str, int)) and not isinstance(req_id, bool) else None
+            era = "legacy"
+            if isinstance(message.get("method"), str):   # which era is this request in?
+                try:
+                    era, _capabilities = check_era(self.headers, message)
+                except RpcError as exc:
+                    self._send_error(req_id, exc)
+                    return
+
             key_id, client = settings.client_for(match.group(1))
             client_token = mcp_server._request_client.set(client)
             key_token = mcp_server._request_key_id.set(key_id)
+            status = 200
             try:
-                response = mcp_server._handle_request(message)
+                if era == MODERN:
+                    params = message.get("params") or {}
+                    if not isinstance(params, dict):
+                        raise RpcError(-32602, "Invalid params: params must be an object", 400)
+                    response = mcp_server._jsonrpc_response(message["id"], dispatch_modern(message, params))
+                else:
+                    response = mcp_server._handle_request(message)
+            except RpcError as exc:
+                response, status = self._error(req_id, exc), exc.status
             except Exception as exc:   # never drop the connection unanswered: a caller would retry a spending call
                 sys.stderr.write(f"sdcmodeler mcp --http: {type(exc).__name__} while serving a request\n")
                 response = mcp_server._jsonrpc_error(message.get("id"), -32603,
@@ -238,10 +380,17 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
             finally:
                 mcp_server._request_client.reset(client_token)
                 mcp_server._request_key_id.reset(key_token)
-            if response is None or ("method" not in message and ("result" in message or "error" in message)):
-                self._send(202)   # a notification, or a response to us: accepted, no body
+            if response is None:   # a notification's method sent with an id: nothing to answer
+                self._send(202)
                 return
-            self._send(200, json.dumps(response, default=str).encode())
+            self._send(status, json.dumps(response, default=str).encode())
+
+        @staticmethod
+        def _error(req_id: Any, exc: RpcError) -> dict:
+            return mcp_server._jsonrpc_error(req_id, exc.code, exc.message, exc.data)
+
+        def _send_error(self, req_id: Any, exc: RpcError) -> None:
+            self._send(exc.status, json.dumps(self._error(req_id, exc)).encode())
 
     return Handler
 
