@@ -149,7 +149,7 @@ def _funding_refusal(client: SDCStudioClient, funding: dict[str, Any], total: in
 
 
 def plan(client: SDCStudioClient, tree: dict[str, Any], title: str,
-         deliver: str | list[str] | None = None) -> dict[str, Any]:
+         deliver: str | list[str] | None = None, project: str = "") -> dict[str, Any]:
     """
     Price the whole run and say whether it can be paid. Spends nothing.
 
@@ -160,7 +160,7 @@ def plan(client: SDCStudioClient, tree: dict[str, Any], title: str,
     would be refused before anything is built; empty when it can run), and the raw ``estimate``.
     """
     items = parse_deliver(deliver)
-    estimate = client.estimate(tree, title, deliver=items)
+    estimate = client.estimate(tree, title, deliver=items, project=project)
     server = _server_runs(estimate)
     if server:
         build_credits = int(estimate["build_credits"])
@@ -199,7 +199,9 @@ def plan(client: SDCStudioClient, tree: dict[str, Any], title: str,
         "auto_spend": bool(estimate.get("auto_spend")) if server else False,
         "funding": funding,
         "will_publish": estimate.get("will_publish") if server else None,
-        "publishes_into": "the Modeler's private default project",
+        "publishes_into": "the project will_publish names: the one the estimate was made with, or the default",
+        "project_named": project,
+        "project": ((estimate.get("will_publish") or {}).get("project") or {}).get("ct_id") if server else None,
         "refusals": refusals,
         "estimate": estimate,
     }
@@ -262,14 +264,15 @@ def run(client: SDCStudioClient, tree: dict[str, Any], title: str, the_plan: dic
     if "kit" in the_plan["deliver"] and not kit_dir.is_dir():
         raise RunRefused(f"Nothing was built. {kit_dir} is not a directory: name the project that holds (or will hold) supabase/.")
     server = the_plan.get("mode") == "server"
-    current = client.estimate(tree, title, deliver=the_plan["deliver"])
+    named = the_plan.get("project_named") or ""
+    current = client.estimate(tree, title, deliver=the_plan["deliver"], project=named)
     if current["estimate_id"] != the_plan["estimate_id"]:
         raise RunRefused("Nothing was built. The title, the tree or the deliverables changed since the plan; "
                          "plan again and show the person the new total.")
 
     build = client.assemble(title, tree, description=description, estimate_id=the_plan["estimate_id"],
                             publish=True, generate=True, deliver=the_plan["deliver"] if server else None,
-                            expected_total_credits=the_plan["total_credits"] if server else None)
+                            expected_total_credits=the_plan["total_credits"] if server else None, project=named)
     if build.get("mode") == "mixed" and build.get("job_ct_id"):
         try:
             build["job"] = client.wait_for_job(build["job_ct_id"], timeout=timeout)

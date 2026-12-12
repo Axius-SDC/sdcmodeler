@@ -129,6 +129,8 @@ def test_a_deliverable_that_fails_after_publishing_is_reported_and_the_rest_stil
 # ------------------------------------------------------------------ the MCP tool
 
 def call(name, arguments):
+    from tests.conftest import confirmed
+    arguments = confirmed(name, arguments)
     r = mcp_server._handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
     text = r["result"]["content"][0]["text"]
     return (None, text) if r["result"].get("isError") else (json.loads(text), None)

@@ -6,6 +6,23 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+The person confirms the project a build or translation publishes into, as at SDCStudio's hosted `/mcp`. MCP
+callers of `build_model`, `build_and_deliver` and `translate_model` must now send `project`: the ct_id of the
+project the estimate named, after the person confirmed it. This is a change for every MCP client of these tools.
+The CLI is unchanged.
+
+### Changed
+- `estimate_model` and `estimate_translation` take an optional `project`. The estimate names the project the run
+  publishes into (`will_publish.project`, with whether it is public) and lists the projects the person may choose
+  under `projects`, from an SDCStudio that has the project choice.
+- `build_model`, `build_and_deliver` and `translate_model` require `project` and refuse, before any call to
+  SDCStudio, a build or translation without it. They refuse one whose project differs from the estimate's.
+  Against an SDCStudio that names no project, the run goes into the default project as before.
+- `client.estimate` and `client.assemble` take `project`, and a named project joins the `estimate_id`, as
+  SDCStudio's does. An estimate made without one hashes as before.
+- `build_and_deliver` no longer says it publishes into a private default project. The download descriptions spell
+  out GQL as the ISO graph query language, not GraphQL.
+
 ## [4.10.0] - 2026-12-07
 
 An estimate covers the run's `publish` and `generate` settings, matching SDCStudio 4.30.13. Builds with

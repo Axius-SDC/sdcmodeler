@@ -15,6 +15,8 @@ INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolV
 
 
 def tool(name, arguments, id=2):
+    from tests.conftest import confirmed
+    arguments = confirmed(name, arguments)
     return {"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
 
 

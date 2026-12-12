@@ -310,7 +310,8 @@ class SDCStudioClient:
     # ------------------------------------------------------------------ building
 
     def estimate(self, tree: dict[str, Any], title: str = "", *, allow_retired: bool = False,
-                 deliver: list[str] | None = None, publish: bool = True, generate: bool = True) -> dict[str, Any]:
+                 deliver: list[str] | None = None, publish: bool = True, generate: bool = True,
+                 project: str = "") -> dict[str, Any]:
         """
         What the assembly would reuse, mint and cost.
 
@@ -331,7 +332,7 @@ class SDCStudioClient:
         ``estimate_id`` covers both (SDCStudio 4.30.13), so ``assemble`` must be called with the same
         ``publish`` and ``generate``. A default run's ``estimate_id`` is unchanged.
         """
-        local = pricing.estimate_tree(tree, title, deliver, publish, generate)
+        local = pricing.estimate_tree(tree, title, deliver, publish, generate, project)
         if not self.api_key:
             local["source"] = "local"
             return local
@@ -340,6 +341,8 @@ class SDCStudioClient:
             payload["allow_retired"] = True
         if deliver:
             payload["deliver"] = list(deliver)
+        if project:
+            payload["project"] = project
         if not publish:
             payload["publish"] = False
         if not generate or not publish:
@@ -356,7 +359,8 @@ class SDCStudioClient:
     def assemble(self, title: str, tree: dict[str, Any], *, description: str = "",
                  contextual: dict | None = None, allow_retired: bool = False,
                  estimate_id: str | None = None, publish: bool = True, generate: bool = True,
-                 deliver: list[str] | None = None, expected_total_credits: int | None = None) -> dict[str, Any]:
+                 deliver: list[str] | None = None, expected_total_credits: int | None = None,
+                 project: str = "") -> dict[str, Any]:
         """
         POST ``/api/v1/dmgen/assemble/``.
 
@@ -399,6 +403,8 @@ class SDCStudioClient:
             payload["estimate_id"] = estimate_id
         if deliver:
             payload["deliver"] = list(deliver)
+        if project:   # the ct_id the estimate was made with (SDCStudio 4.33.0; remote MCP PRD 3.19)
+            payload["project"] = project
         if expected_total_credits is not None:
             payload["expected_total_credits"] = int(expected_total_credits)
         if not publish:
