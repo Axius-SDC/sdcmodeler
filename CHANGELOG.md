@@ -6,7 +6,9 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
-The person confirms the project a build or translation publishes into, as at SDCStudio's hosted `/mcp`. MCP
+## [4.11.0] - 2026-12-12
+
+The person confirms the project a build or translation publishes into, as SDCStudio does from 4.33.0 (#39). MCP
 callers of `build_model`, `build_and_deliver` and `translate_model` must now send `project`: the ct_id of the
 project the estimate named, after the person confirmed it. This is a change for every MCP client of these tools.
 The CLI is unchanged.
