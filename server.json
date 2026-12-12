@@ -27,7 +27,7 @@
       "environmentVariables": [
         {
           "name": "SDCSTUDIO_API_KEY",
-          "description": "An SDCStudio API key (Settings, API Keys) with the scopes and spending limit the agent should have. Optional: the catalog and estimates work without one.",
+          "description": "An SDCStudio API key (Settings, API Keys, made for \"My own tools and scripts\") with the scopes and spending limit the agent should have. Optional: the catalog and estimates work without one.",
           "isRequired": false,
           "isSecret": true
         }

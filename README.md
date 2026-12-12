@@ -19,7 +19,7 @@ The name follows the role pattern of the other Semantic Data Charter servers: sd
 pip install sdcmodeler
 ```
 
-The catalog and estimates need no account. Building needs an SDCStudio API key, created in Settings, API Keys, with the scopes and spending limit the holder should have:
+The catalog and estimates need no account. Building needs an SDCStudio API key, created in Settings, API Keys, with the scopes and spending limit the holder should have. When you make it, choose **My own tools and scripts** under **What is this key for?**; the form starts on the kind for hosted AI platforms, which sdcmodeler cannot use:
 
 ```bash
 export SDCSTUDIO_API_KEY=sdcs_...
@@ -128,7 +128,7 @@ Tools that write files write on the machine running the server, inside its `--ou
 The account holder does this in SDCStudio at [sdcstudio.axius-sdc.com](https://sdcstudio.axius-sdc.com); each developer then installs the package and exports their key.
 
 1. Fund the wallet. Building is paid in credits, 1,000 to the dollar. sdcmodeler never adds funds; a person does that at the wallet page.
-2. Create one API key per developer or agent in Settings, API Keys. Without the `spend` scope a key can search, estimate, read models and download packages. With it, the key's spending limit caps what that holder may spend.
+2. Create one API key per developer or agent in Settings, API Keys, choosing **My own tools and scripts**. Without the `spend` scope a key can search, estimate, read models and download packages. With it, the key's spending limit caps what that holder may spend.
 3. Check a key at any time with `sdcmodeler wallet`: the balance and that key's policy.
 
 On an SDCStudio deployment with the build-and-deliver release, three more settings decide how far an agent goes without asking. A signed-in person makes all three; a key can spend within them and can never change them:
