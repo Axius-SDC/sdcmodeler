@@ -25,13 +25,14 @@ def new_server(fake, *, balance=10000, auto_spend=False, would_cover=False, bloc
     def server_estimate(request):
         body = json.loads(request.content)
         deliver = body.get("deliver") or []
-        est = estimate_tree(body["data"], body["title"], deliver)
+        named = body.get("project") or ""   # as SDCStudio 4.33.0: a named project joins the id (PRD 3.19)
+        est = estimate_tree(body["data"], body["title"], deliver, project=named)
         total = est["total_credits"]
         shortfall = max(0, total - balance)
         est.update({
             "deliver": deliver, "deliver_credits": est.get("deliver_credits", 0),
             "build_credits": est.get("build_credits", total),
-            "will_publish": {"project": {"ct_id": "p-default", "name": "Agent models", "public": False},
+            "will_publish": {"project": {"ct_id": named or "p-default", "name": "Agent models", "public": False},
                              "items": [{"kind": "model", "path": "", "label": body["title"], "data_type": "DM"}]},
             "funding": {"balance_credits": balance, "shortfall_credits": shortfall, "covered": shortfall == 0,
                         "blocked_reason": blocked if shortfall else None,
@@ -177,6 +178,8 @@ def test_a_job_that_published_nothing_raises(fake, tmp_path):
 # ------------------------------------------------------------------ auto-spend over MCP
 
 def call(name, arguments):
+    from tests.conftest import confirmed
+    arguments = confirmed(name, arguments)
     r = mcp_server._handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
     text = r["result"]["content"][0]["text"]
     return (None, text) if r["result"].get("isError") else (json.loads(text), None)
