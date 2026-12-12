@@ -13,6 +13,8 @@ def rpc(method, params=None, id=1):
 
 
 def call(name, arguments):
+    from tests.conftest import confirmed
+    arguments = confirmed(name, arguments)
     r = rpc("tools/call", {"name": name, "arguments": arguments})
     result = r["result"]
     text = result["content"][0]["text"]

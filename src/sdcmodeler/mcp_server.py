@@ -223,21 +223,50 @@ def _handle_get_model(args: dict) -> Any:
     return quote_catalog(base_url=get_client().base_url, result=get_client().get_model(_string(args, "ct_id", required=True)))
 
 
+#: Remote MCP PRD 3.19: a run that publishes names its project, after the person has confirmed it.
+CONFIRM_PROJECT = ("Send project: the ct_id of the project the estimate named (will_publish.project), after the person "
+                   "has confirmed it. A modeler may have several projects; the estimate lists them under projects.")
+
+
+def _confirmed_project(args: dict) -> str:
+    project = _string(args, "project").strip()
+    if not project:
+        raise ValueError("Nothing was built or charged. " + CONFIRM_PROJECT)
+    return project
+
+
+def _named_project(estimate: dict) -> str | None:
+    """The ct_id of the project an estimate says the run publishes into; None from a server that does not say."""
+    return ((estimate.get("will_publish") or {}).get("project") or {}).get("ct_id")
+
+
+def _check_project(estimate: dict, project: str) -> None:
+    """The project the estimate named must be the one the person confirmed. A deployment older than the project
+    choice (SDCStudio 4.33.0) names none, and publishes into the default project; there is nothing to compare."""
+    named = _named_project(estimate)
+    if named is not None and named != project:
+        raise ValueError("That estimate was made for another project. Estimate again with project, show the person "
+                         "the project and the cost, then build.")
+
+
 def _handle_estimate_model(args: dict) -> Any:
     tree = _object(args, "tree", required=True)
     title = _string(args, "title", required=True)
+    project = _string(args, "project").strip()
     if args.get("deliver") is not None:
         # The run's estimate is the answer: its estimate_id binds the deliverables on a server that prices them.
-        plan = runs.plan(get_client(), tree, title, _deliver_arg(args))
+        plan = runs.plan(get_client(), tree, title, _deliver_arg(args), project=project)
         _plans[(plan["estimate_id"], tuple(plan["deliver"]))] = plan
         estimate = _without_own("estimate_model", plan["estimate"])
         estimate["run"] = {k: v for k, v in plan.items() if k != "estimate"}
         return estimate
     publish = _boolean(args, "publish", True)
     generate = _boolean(args, "generate", True) and publish
-    estimate = _without_own("estimate_model", get_client().estimate(tree, title, publish=publish, generate=generate))
-    # Keyed by the settings too, so build_model follows an estimate made for the same kind of run.
-    _estimates[(estimate["estimate_id"], publish, generate)] = estimate
+    estimate = _without_own("estimate_model", get_client().estimate(tree, title, publish=publish, generate=generate,
+                                                                    project=project))
+    # Keyed by the settings too, so build_model follows an estimate made for the same kind of run; with the project
+    # as it was named, so the build re-estimates the same run (PRD 3.19).
+    _estimates[(estimate["estimate_id"], publish, generate)] = {**estimate, "_project_named": project}
     key = estimate.get("key") if estimate.get("source") == "server" else None
     if key and key.get("remaining_credits") is not None:
         estimate["key_remaining_credits"] = key["remaining_credits"]
@@ -262,10 +291,14 @@ def _handle_build_and_deliver(args: dict) -> Any:
     title = _string(args, "title", required=True)
     tree = _object(args, "tree", required=True)
     items = _deliver_arg(args)
-    # Plan now: the wallet and the key may have moved since the person saw the total, and the server
-    # says whether this key runs with auto-spend (a setting only a signed-in person can make).
-    current = runs.plan(get_client(), tree, title, items)
+    project = _confirmed_project(args)
     shown = _plans.get((estimate_id, tuple(items))) if estimate_id else None
+    # Plan now: the wallet and the key may have moved since the person saw the total, and the server
+    # says whether this key runs with auto-spend (a setting only a signed-in person can make). The plan is
+    # made as the shown one was, with the project named the same way; without one shown, with the project sent.
+    named = shown.get("project_named", "") if shown is not None else project
+    current = runs.plan(get_client(), tree, title, items, project=named)
+    _check_project(current["estimate"], project)
     if current["auto_spend"] and shown is None:
         if estimate_id and estimate_id != current["estimate_id"]:
             raise ValueError("The estimate_id does not match this title, tree and deliver; run estimate_model again.")
@@ -313,8 +346,10 @@ def _handle_build_model(args: dict) -> Any:
     tree = _object(args, "tree", required=True)
     publish = _boolean(args, "publish", True)
     generate = _boolean(args, "generate", True) and publish
-    current = get_client().estimate(tree, title, publish=publish, generate=generate)
+    project = _confirmed_project(args)
     shown = _estimates.get((estimate_id, publish, generate))
+    named = shown.get("_project_named", "") if shown is not None else ""
+    current = get_client().estimate(tree, title, publish=publish, generate=generate, project=named)
     if shown is None or current["estimate_id"] != estimate_id:
         raise ValueError(
             "build_model needs the estimate_id that estimate_model returned for this exact title and tree, "
@@ -326,6 +361,7 @@ def _handle_build_model(args: dict) -> Any:
             f"The build now costs {current['total_credits']} credits, not the {shown['total_credits']} the person saw; "
             "show them the new estimate."
         )
+    _check_project(current, project)
     if current["problems"]:
         raise ValueError("The tree has problems: " + "; ".join(_problem_text(p) for p in current["problems"]))
     remaining = runs._remaining_on_key(get_client(), current)
@@ -337,7 +373,7 @@ def _handle_build_model(args: dict) -> Any:
     result = _without_own("build_model", get_client().assemble(
         title, tree, description=_string(args, "description"), contextual=_object(args, "contextual"),
         estimate_id=estimate_id, publish=publish, generate=generate,
-        expected_total_credits=shown["total_credits"]))
+        expected_total_credits=shown["total_credits"], project=named))
     result["estimate"] = current
     result["requested"] = {"publish": publish, "generate": generate}
     if result.get("mode") == "mixed":
@@ -390,6 +426,10 @@ def _handle_estimate_translation(args: dict) -> Any:
 
 
 def _handle_translate_model(args: dict) -> Any:
+    if not _string(args, "project").strip():
+        raise ValueError("Nothing was made or charged. Send project: the ct_id of the project the estimate named, "
+                         "after the person has confirmed it. A modeler may have several projects; "
+                         "estimate_translation lists them under projects.")
     a = _translation_args(args)
     estimate_id = _string(args, "estimate_id")
     current = translations.plan(get_client(), a["source"], a["language"], project=a["project"], publish=a["publish"])

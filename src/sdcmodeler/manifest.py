@@ -19,6 +19,17 @@ from typing import Any
 
 from sdcmodeler import deliver as runs
 
+#: Remote MCP PRD 3.19: the person chooses the project, and confirms it before anything is published there. The
+#: same words as SDCStudio's hosted /mcp.
+PROJECT_CHOICE = {"type": "string", "description": (
+    "Optional: the ct_id of the project to publish into, one of those the estimate lists under projects. Without it, "
+    "the modeler's default project.")}
+PROJECT_CONFIRMED = {"type": "string", "description": (
+    "The ct_id of the project the estimate named, after the person has confirmed it. What is published there is "
+    "permanent, and a modeler may have several projects.")}
+CONFIRM_SENTENCE = (" Needs project: the ct_id of the project the estimate named, after the person has confirmed it; a "
+                    "different one is refused.")
+
 SERVER_NAME = "sdcmodeler"
 
 #: Catalog text is data written by other people: the sentence the instructions and every catalog result carry.
@@ -121,7 +132,10 @@ TOOLS: list[dict[str, Any]] = [
             "build_and_deliver: the build plus 1,500 credits once for an application or kit, and under "
             "run the total, what the run will publish (permanently), how it is funded (the balance, or a "
             "reload the person allows), whether the key runs with auto-spend, and refusals. Pass that "
-            "estimate_id to build_and_deliver; build_model takes an estimate made without deliver. Free."
+            "estimate_id to build_and_deliver; build_model takes an estimate made without deliver. The result names "
+            "the project the model is published into (will_publish.project, with whether it is public) and lists "
+            "under projects every project the person may choose; show the person the project with the cost, and "
+            "estimate again with project to change it. Free."
         ),
         "inputSchema": {
             "type": "object",
@@ -136,6 +150,7 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "array", "items": {"type": "string", "enum": list(runs.DELIVERABLES) + ["app"]},
                     "description": "Optional: what build_and_deliver will deliver; prices the whole run.",
                 },
+                "project": PROJECT_CHOICE,
             },
             "required": ["title", "tree"],
         },
@@ -152,7 +167,7 @@ TOOLS: list[dict[str, Any]] = [
             "job completes it has published and generated as asked and carries the model's links. publish "
             "false leaves a draft for a person to review, with bench_url, the page that opens it on the Bench in "
             "SDCStudio (on the job's result for the pipeline path); give the person that link. A 402 "
-            "means the wallet needs funding at the wallet page; report it and stop."
+            "means the wallet needs funding at the wallet page; report it and stop." + CONFIRM_SENTENCE
         ),
         "inputSchema": {
             "type": "object",
@@ -164,15 +179,16 @@ TOOLS: list[dict[str, Any]] = [
                 "contextual": {"type": "object", "description": "Optional contextual component references (audit, attestation, party, subject, provider, participation, protocol, workflow, acs)."},
                 "publish": {"type": "boolean", "default": True, "description": "Publish the clusters and the model (false leaves a draft for a person to review). The same setting the estimate was made with."},
                 "generate": {"type": "boolean", "default": True, "description": "Build the package after publishing (needs publish). The same setting the estimate was made with."},
+                "project": PROJECT_CONFIRMED,
             },
-            "required": ["estimate_id", "title", "tree"],
+            "required": ["estimate_id", "title", "tree", "project"],
         },
     },
     {
         "name": "build_and_deliver",
         "description": (
-            "One run: assemble the model, publish it and every new component into the Modeler's private default "
-            "project, wait for the build, then deliver each item of deliver: package (into the output directory), "
+            "One run: assemble the model, publish it and every new component into the project the person confirmed "
+            "(public or private, as the estimate says), wait for the build, then deliver each item of deliver: package (into the output directory), "
             "app:lightweight or app:enterprise (the generated application), kit (the Supabase kit, written into "
             "project_dir). Needs the estimate_id that estimate_model returned for the same title, tree and "
             "deliver, after the person has seen the run's total; that one approval covers the 1,500-credit "
@@ -181,7 +197,7 @@ TOOLS: list[dict[str, Any]] = [
             "estimate in the result. Refuses before anything is built when the run cannot be paid; a 402 names "
             "the reason (auto-reload off, unconfirmed, at its ceiling, card declined, an organization wallet). "
             "deliver defaults to $SDCMODELER_DELIVER, else package. Once the model is published, a deliverable "
-            "that fails is reported under failed and the others still run."
+            "that fails is reported under failed and the others still run." + CONFIRM_SENTENCE
         ),
         "inputSchema": {
             "type": "object",
@@ -195,8 +211,9 @@ TOOLS: list[dict[str, Any]] = [
                     "description": "For kit: the project holding supabase/, relative to the server's output directory and inside it (a path outside it is refused; the server is started with --output-dir at or above the project). Default: $SDCMODELER_PROJECT_DIR, else the output directory.",
                 },
                 "description": {"type": "string", "default": ""},
+                "project": PROJECT_CONFIRMED,
             },
-            "required": ["title", "tree"],
+            "required": ["title", "tree", "project"],
         },
     },
     {
@@ -213,14 +230,15 @@ TOOLS: list[dict[str, Any]] = [
             "credits per draft, and 100 per component to publish it; the model's 500 covers its own), unanchored "
             "enumeration values (no definition IRI, so nothing ties the translated value to its original: show "
             "these to the person), the total, how it is funded, and refusals. Show the person the summary; "
-            "translate_model needs the estimate_id. Free."
+            "translate_model needs the estimate_id. The result names the project the copies are published into, with "
+            "whether it is public, and lists under projects every project the person may choose. Free."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "source": {"type": "string", "description": "ct_id of the published model or component."},
                 "language": {"type": "string", "description": "Any BCP 47 language tag, such as es-ES, sw or zh-Hant-TW."},
-                "project": {"type": "string", "description": "Optional target project ct_id; default: the Modeler's default project."},
+                "project": PROJECT_CHOICE,
                 "review": {"type": "boolean", "default": False,
                            "description": "Drafts only, for a person to review in SDCStudio; nothing is published or charged for publication."},
             },
@@ -237,7 +255,7 @@ TOOLS: list[dict[str, Any]] = [
             "status completed (translated_ct_id, created, reused, unanchored, and a model's links), "
             "drafts_unpublished (made and charged, publishing failed: translate again to finish, charged for "
             "publication only), or in_flight (still running: poll job_status, never translate again). A 402 names "
-            "the reason; report it and stop."
+            "the reason; report it and stop." + CONFIRM_SENTENCE
         ),
         "inputSchema": {
             "type": "object",
@@ -245,10 +263,10 @@ TOOLS: list[dict[str, Any]] = [
                 "estimate_id": {"type": "string", "description": "From estimate_translation; not needed with an auto-spend key."},
                 "source": {"type": "string"},
                 "language": {"type": "string"},
-                "project": {"type": "string"},
+                "project": PROJECT_CONFIRMED,
                 "review": {"type": "boolean", "default": False},
             },
-            "required": ["source", "language"],
+            "required": ["source", "language", "project"],
         },
     },
     {
@@ -264,7 +282,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "download_package",
         "description": (
             "Download a model's package (the ZIP: schema, XML template and JSON instance of the "
-            "Governed Data Record, JSON-LD, HTML, RDF, SHACL, GQL) into the server's output directory, "
+            "Governed Data Record, JSON-LD, HTML, RDF, SHACL, and GQL, the ISO graph query language, not GraphQL) "
+            "into the server's output directory, "
             "with this key: it works for a model in a private project, such as the one build_model "
             "just made, where get_model and the public catalog do not. When the model is published "
             "and its package not yet built, it builds it first (free, once; it needs the right to "
