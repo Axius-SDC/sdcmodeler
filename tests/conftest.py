@@ -7,6 +7,8 @@ from sdcmodeler.client import SDCStudioClient
 
 BASE = "https://sdcstudio.test.local"
 KEY = "sdcs_" + "a" * 48
+BUILD_KEY = "sdcstudio_build_" + "c" * 48
+RUN_KEY = "sdcstudio_run_" + "d" * 48
 
 
 class Fake:
@@ -35,9 +37,9 @@ class Fake:
             return httpx.Response(status, content=body, headers=headers)
         return httpx.Response(status, json=body, headers=headers)
 
-    def client(self, api_key=KEY) -> SDCStudioClient:
+    def client(self, api_key=KEY, **kwargs) -> SDCStudioClient:
         http = httpx.Client(transport=httpx.MockTransport(self.handler), base_url=BASE)
-        return SDCStudioClient(base_url=BASE, api_key=api_key, http=http)
+        return SDCStudioClient(base_url=BASE, api_key=api_key, http=http, **kwargs)
 
 
 @pytest.fixture

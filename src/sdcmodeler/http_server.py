@@ -3,7 +3,10 @@
 
 - It listens on 127.0.0.1. Listening on any other address needs ``--expose``; it then speaks plain HTTP, so put a
   TLS proxy in front of it.
-- Every request carries its caller's SDCStudio API key (``Authorization: Token sdcs_...`` or ``Bearer sdcs_...``).
+- Every request carries its caller's SDCStudio API key (``Authorization: Token sdcstudio_build_...`` or ``Bearer ...``).
+  The shape of every SDCStudio key is accepted: ``sdcstudio_build_``, ``sdcstudio_run_`` and the older ``sdcs_``
+  (4.12.0). What a key may do is SDCStudio's answer, never read from the prefix: it refuses a run key on the REST API
+  these tools call.
   The key is passed to SDCStudio for that request only; the environment's ``SDCSTUDIO_API_KEY`` is never used, and a
   build or translation follows only an estimate made with the same key.
 - A request with an ``Origin`` header is served only when that origin is listed with ``--allow-origin``; any other
@@ -42,8 +45,8 @@ REQUEST_TIMEOUT_SECONDS = 30
 #: Clients kept, one per key; the oldest is dropped first.
 MAX_CLIENTS = 64
 MAX_BODY_BYTES = 1_048_576
-#: A named SDCStudio API key, the only kind accepted here (it carries scopes and a spending limit).
-KEY_RE = re.compile(r"sdcs_[0-9a-f]{48}")
+#: A named SDCStudio API key, the only kind accepted here: a build key, a run key, or one from before SDCStudio 4.34.0.
+KEY_RE = re.compile(r"(?:sdcstudio_build_|sdcstudio_run_|sdcs_)[0-9a-f]{48}")
 AUTH_RE = re.compile(r"(?i:token|bearer) (\S+)")
 ORIGIN_RE = re.compile(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?|https?://\[[0-9A-Fa-f:.]+\](:\d{1,5})?")
 ALLOWED_HEADERS = "Authorization, Content-Type, Accept, MCP-Protocol-Version"
@@ -189,7 +192,8 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                 return
             match = AUTH_RE.fullmatch(self.headers.get("Authorization") or "")
             if not match or not KEY_RE.fullmatch(match.group(1)):
-                self._refuse(401, "Unauthorized: send your SDCStudio API key as Authorization: Token sdcs_...",
+                self._refuse(401, "Unauthorized: send your SDCStudio API key as Authorization: Token sdcstudio_build_... "
+                                  "(an older sdcs_... key works too).",
                              {"WWW-Authenticate": 'Token realm="sdcmodeler", Bearer realm="sdcmodeler"'})
                 return
             version = self.headers.get("MCP-Protocol-Version")
