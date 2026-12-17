@@ -245,7 +245,8 @@ class SDCStudioClient:
     One SDCStudio, one key (or none), one httpx client.
 
     ``approval_id``: an approval the person gave to a request another process made (``ApprovalRequired.approval_id``);
-    it is sent with this client's requests, and SDCStudio spends it only on the exact request it was asked for.
+    it is sent with this client's requests, and SDCStudio spends it only on the exact request it was asked for. Make a
+    client for that one request: another charge above the threshold is answered ``approval_mismatch`` once.
     ``on_approval`` (an attribute, unset by default): called with the ``ApprovalRequired`` when a request waits for the
     person; return True once they have approved to send the same request again, anything else to raise.
     """

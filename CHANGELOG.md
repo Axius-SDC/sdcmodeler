@@ -33,6 +33,9 @@ The MCP tools and instructions are unchanged, and so is the manifest hash.
 - `key_policy()` finds this key's row by the prefix the server shows, whatever its length, so a new key's limits and
   auto-spend are seen. Rows from SDCStudio 4.34.0 also carry `type` (`build`, `run`, or null for an older key).
 
+### Removed
+- The constant `sdcmodeler.client.KEY_PREFIX_SHOWN`: a key's shown prefix no longer has one length.
+
 ## [4.11.0] - 2026-12-12
 
 The person confirms the project a build or translation publishes into, as SDCStudio does from 4.33.0 (#39). MCP
