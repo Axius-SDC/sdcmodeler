@@ -178,7 +178,7 @@ def test_build_and_deliver_refuses_a_run_the_key_cannot_pay(fake, tmp_path):
 @pytest.fixture
 def cli_client(fake, monkeypatch):
     scripted(fake)
-    monkeypatch.setattr("sdcmodeler.cli.SDCStudioClient", lambda base_url=None: fake.client())
+    monkeypatch.setattr("sdcmodeler.cli.SDCStudioClient", lambda base_url=None, **_: fake.client())
     return fake
 
 

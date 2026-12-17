@@ -7,7 +7,7 @@ import pytest
 
 from sdcmodeler import http_server, mcp_server
 from sdcmodeler.pricing import estimate_tree
-from tests.conftest import BASE, KEY
+from tests.conftest import BASE, BUILD_KEY, KEY, RUN_KEY
 
 KEY_B = "sdcs_" + "b" * 48
 TREE = {"label": "Vitals", "components": [{"ct_id": "abc123abc123abc123abc123"}], "clusters": []}
@@ -244,3 +244,23 @@ def test_the_cli_refuses_http_options_without_http_and_a_network_bind_without_ex
     with pytest.raises(SystemExit):
         mcp_server.main(["--http", "--host", "0.0.0.0", "--port", "0"])
     mcp_server._http_mode = False
+
+
+@pytest.mark.parametrize("key", [KEY, BUILD_KEY, RUN_KEY])
+@pytest.mark.parametrize("scheme", ["Token", "Bearer"])
+def test_every_sdcstudio_key_type_is_accepted_and_passed_on(served, fake, key, scheme):
+    client, _ = served()
+    r = post(client, tool("search_components", {"query": "x"}), key=None, Authorization=f"{scheme} {key}")
+    assert r.status_code == 200 and "isError" not in r.json()["result"]
+    assert fake.calls[-1].headers["authorization"] == f"Token {key}"
+
+
+@pytest.mark.parametrize("key", [
+    "sdcstudio_dev_" + "a" * 48, "sdcstudio_" + "a" * 48, "sdcstudio_build_" + "a" * 47, "sdcstudio_run_" + "a" * 49,
+    "sdcstudio_build_" + "A" * 48, "x" + BUILD_KEY, "a" * 40,
+])
+def test_any_other_key_shape_is_refused_and_the_answer_shows_the_new_one(served, fake, key):
+    client, _ = served()
+    r = post(client, INIT, key=key)
+    assert r.status_code == 401 and "sdcstudio_build_" in r.json()["error"]["message"]
+    assert fake.calls == []
