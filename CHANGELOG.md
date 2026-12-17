@@ -6,6 +6,36 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.12.0] - 2026-12-17
+
+Works with SDCStudio 4.34.0's two key types: build keys (`sdcstudio_build_...`) and run keys (`sdcstudio_run_...`).
+Older `sdcs_` keys keep working. sdcmodeler needs a build key: SDCStudio refuses a run key on the REST API it calls.
+The MCP tools and instructions are unchanged, and so is the manifest hash.
+
+### Added
+- A charge above a build key's approval threshold waits for the person (SDCStudio's `403 approval_required`).
+  sdcmodeler shows the approval page, says nothing was spent, and sends the same request again with the
+  `SDC-Approval` header once the person has approved.
+  - Client: `ApprovalRequired` (`approval_required`, `approval_pending`), with `approval_url`, `approval_id` and
+    `estimated_cost_credits`. The client remembers the approval, so the same call made again carries it.
+    `SDCStudioClient(approval_id=...)` carries one into another process, and `on_approval` is called when a
+    request waits.
+  - Client: `ApprovalRefused` (`approval_denied`, `approval_used`, `approval_mismatch`, `approval_expired`).
+  - CLI: `build`, `ship`, `translate`, `app` and `kit` print the page and wait at a terminal. Without one, or with
+    `--yes`, they stop and print the `--approval ID` to run the same command with.
+  - MCP: the tool returns the page; calling it again with the same arguments after the approval spends once.
+  - The page is given as a link only when it is on the deployment sdcmodeler is set to use.
+
+### Changed
+- `sdcmodeler mcp --http` accepts `sdcstudio_build_` and `sdcstudio_run_` keys as well as `sdcs_` ones.
+
+### Fixed
+- `key_policy()` finds this key's row by the prefix the server shows, whatever its length, so a new key's limits and
+  auto-spend are seen. Rows from SDCStudio 4.34.0 also carry `type` (`build`, `run`, or null for an older key).
+
+### Removed
+- The constant `sdcmodeler.client.KEY_PREFIX_SHOWN`: a key's shown prefix no longer has one length.
+
 ## [4.11.0] - 2026-12-12
 
 The person confirms the project a build or translation publishes into, as SDCStudio does from 4.33.0 (#39). MCP

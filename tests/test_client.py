@@ -3,7 +3,7 @@ import json
 import pytest
 
 from sdcmodeler.client import AssemblyRefused, InsufficientCredits, KeyPolicyRefused, SDCStudioError
-from tests.conftest import BASE, KEY, body_of
+from tests.conftest import BASE, BUILD_KEY, KEY, RUN_KEY, body_of
 
 TREE = {"label": "Vitals", "components": [{"ct_id": "abc123abc123abc123abc123"}], "clusters": []}
 
@@ -191,3 +191,16 @@ def test_a_drafts_bench_url_comes_back_as_a_full_url(fake):
     fake.on("GET", "/api/v1/jobs/j1/", body={"ct_id": "j1", "status": "completed",
                                              "result": {"dm_ct_id": "m1", "bench_url": "/app/models/bench/m1"}})
     assert fake.client().job_status("j1")["result"]["bench_url"] == f"{BASE}/app/models/bench/m1"
+
+
+@pytest.mark.parametrize("key,shown,type_", [(BUILD_KEY, 23, "build"), (RUN_KEY, 21, "run"), (KEY, 12, None)])
+def test_key_policy_matches_the_prefix_at_the_length_the_server_shows(fake, key, shown, type_):
+    other = {"auto_spend": False, "type": None}
+    fake.on("GET", "/api/v1/auth/api-tokens/", body={"tokens": [
+        {"prefix": "", **other}, {"prefix": None, **other}, other,          # an empty prefix starts every key
+        {"prefix": "sdcstudio_build_0000000", **other}, {"prefix": "sdcstudio_run_0000000", **other},
+        {"prefix": key[:shown], "auto_spend": True, "type": type_},
+    ]})
+    row = fake.client(api_key=key).key_policy()
+    assert row["prefix"] == key[:shown] and row["auto_spend"] is True and row["type"] == type_
+    assert fake.client(api_key="sdcstudio_build_" + "9" * 48).key_policy() is None

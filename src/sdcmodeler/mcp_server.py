@@ -20,6 +20,10 @@ the client deliberately does not (SDCStudio's agent-path PRD, 3.2):
   or the key cannot pay that total (``sdcmodeler.deliver``). A key the person
   created with auto-spend in SDCStudio (read from the server, never from an
   argument) runs it without a prior estimate, within the person's settings.
+- **A large spend waits for the person.** Above a build key's approval
+  threshold SDCStudio asks the person to approve on its own page; the tool
+  gives the link, nothing is spent, and the same call made again after they
+  approve sends the approval (the client remembers it).
 - **The same for a translation.** ``estimate_translation`` never spends, even
   with auto-spend; ``translate_model`` takes the ``estimate_id`` it returned
   for the same source, language, project and review, or runs on an auto-spend key.
@@ -42,6 +46,8 @@ from typing import Any
 
 from sdcmodeler import __version__
 from sdcmodeler.client import (
+    ApprovalRefused,
+    ApprovalRequired,
     AssemblyRefused,
     InsufficientCredits,
     KeyPolicyRefused,
@@ -637,6 +643,14 @@ def _handle_request(request: Any) -> dict | None:
             return _tool_error(req_id, f"Translation refused ({token(exc.error_type)}): {exc}.{successor} Nothing was created or charged.")
         except KeyPolicyRefused as exc:
             return _tool_error(req_id, f"The API key refused this ({token(exc.error_type)}): {exc}")
+        except ApprovalRequired as exc:
+            return _tool_error(req_id, (
+                f"Waiting for the person's approval ({exc.error_type}): {exc} Show the person that page and the cost, and "
+                "stop; never approve it yourself. Once they say they approved it, call this tool again with exactly the "
+                "same arguments: it then spends once. A job that runs with nobody to ask needs a build key with auto-spend."
+            ))
+        except ApprovalRefused as exc:
+            return _tool_error(req_id, f"Not approved ({exc.error_type}): {exc}")
         except (AssemblyRefused, SDCStudioError, KitConflictError, ValueError) as exc:
             return _tool_error(req_id, f"Tool execution error: {exc}")
         except Exception as exc:  # a defect in this server, not in the caller's input
