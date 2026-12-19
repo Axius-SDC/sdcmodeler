@@ -6,6 +6,23 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.13.0] - 2026-12-19
+
+The tools describe SDCStudio 4.35.0's declared constraints, so an assistant can put the limits a person asks for
+into the tree instead of into a description. The manifest hash changes; the tools' names and inputs do not.
+
+### Changed
+- `estimate_model`, `build_model` and `build_and_deliver` describe the tree in full (`manifest.TREE`): a new
+  component's `constraints` for each type (allowed values with their definition IRIs, lengths, a pattern, a default,
+  bounds, digits, a temporal's forms), and `required` on a component, new or reused, which makes its cluster refuse
+  a record without it. Limits written only in a description are not enforced, and a member not marked required is
+  optional.
+- `estimate_model` says the result shows each new component's constraints and which members are required
+  (`will_publish.items`), and the tree's warnings.
+- `search_components` says a description is its modeler's words and may name limits the component does not
+  enforce: to limit a value, declare a new component with constraints, which the build reuses a published one for
+  only where the label and the constraints match.
+
 ## [4.12.0] - 2026-12-17
 
 Works with SDCStudio 4.34.0's two key types: build keys (`sdcstudio_build_...`) and run keys (`sdcstudio_run_...`).
