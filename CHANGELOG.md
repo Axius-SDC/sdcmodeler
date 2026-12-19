@@ -6,6 +6,13 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.13.1] - 2026-12-19
+
+### Fixed
+- `estimate_model` and `build_model` said a new cluster costs 200 credits. The model's top cluster is in the model's
+  500, as SDCStudio prices it and `pricing.py` already said; 200 is for each new component and each other new cluster.
+  A tree of three new components under a new top cluster is 1,100 credits, not 1,300. The manifest hash changes.
+
 ## [4.13.0] - 2026-12-19
 
 The tools describe SDCStudio 4.35.0's declared constraints, so an assistant can put the limits a person asks for
