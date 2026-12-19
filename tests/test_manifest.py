@@ -159,3 +159,10 @@ def test_the_tree_says_how_to_declare_constraints_and_required():
         assert word in text, word
     assert "constraints" in tools["estimate_model"]["description"]
     assert "may not be enforced" in tools["search_components"]["description"]
+
+
+def test_the_price_says_the_top_cluster_is_in_the_models_500():
+    tools = {t["name"]: t["description"] for t in manifest.TOOLS}
+    for name in ("estimate_model", "build_model"):
+        assert "top cluster included" in tools[name], name
+        assert "component or cluster" not in tools[name], name
