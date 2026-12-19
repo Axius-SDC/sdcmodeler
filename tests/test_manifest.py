@@ -146,3 +146,16 @@ def test_the_agent_is_told_what_a_null_provenance_means_and_that_publisher_names
         assert "null published_at" in text and ("date unknown" in text or "date is unknown" in text), text
         assert "provenance" in text and ("names are data" in text or "provenance names" in text
                                          or "names under provenance" in text), text
+
+
+def test_the_tree_says_how_to_declare_constraints_and_required():
+    tools = {t["name"]: t for t in manifest.TOOLS}
+    for name in ("estimate_model", "build_model", "build_and_deliver"):
+        tree = tools[name]["inputSchema"]["properties"]["tree"]
+        assert tree is manifest.TREE
+    text = manifest.TREE["description"]
+    for word in ("constraints", "values", "definition", "min", "max", "pattern", "forms", "required", "refused",
+                 "not enforced", "optional"):
+        assert word in text, word
+    assert "constraints" in tools["estimate_model"]["description"]
+    assert "may not be enforced" in tools["search_components"]["description"]
