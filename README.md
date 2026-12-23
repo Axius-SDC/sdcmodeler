@@ -272,6 +272,36 @@ A job that runs with nobody to ask needs a build key with auto-spend.
 | 409, `TranslationRefused` | `stale_estimate` (the source, language, project or review changed), `retired` (with the `successor` to translate instead), or `same_language`. Nothing was created | Estimate again, translate the successor, or pick another language |
 | Problems in the estimate | A component needs a `ct_id`, or a `label` and `data_type`; a cluster needs a label | Fix the tree; nothing was built |
 
+## An SDCStudio that does not bill
+
+An SDCStudio deployment that charges nothing, such as one running inside an organization's own network, answers its
+estimates with `billing: "none"`. Point sdcmodeler at it with billing off:
+
+```bash
+export SDCSTUDIO_URL=https://sdcstudio.example.internal   # required with billing off: there is no default
+export SDCSTUDIO_BILLING=false
+export SDCSTUDIO_API_KEY=sdcs_...                        # a key made in that SDCStudio
+export SDCSTUDIO_CA_BUNDLE=/etc/ssl/certs/internal-ca.pem # when it uses its own certificate authority
+sdcmodeler key                                           # this key's scopes, expiry and status
+sdcmodeler mcp
+```
+
+With billing off:
+
+- `SDCSTUDIO_URL` is required. The key is never sent to the public service by default.
+- Estimates carry counts, the share reused and the `estimate_id`, never a price. An estimate that names a price is
+  refused, so a wrong setting never turns the money checks off against a deployment that charges.
+- The MCP server serves `search_components`, `list_models`, `get_model`, `estimate_model`, `build_model`,
+  `job_status`, `download_package`, `generate_app`, `add_supabase_kit` and `key`. `build_model` still needs the
+  `estimate_id` the person saw in this session, since publishing cannot be undone; there is no `confirm_charge`.
+- Deliverables in one run (`build_and_deliver`, `ship`), translation and a project choice are not offered: such a
+  deployment builds into the key owner's default project.
+- A 403 with `error_type` `license_expired` or `license_invalid` is `LicenseRefused`: the deployment's license
+  stopped the request.
+
+`SDCSTUDIO_BILLING` takes `true` or `false` (also `1`/`0`, `yes`/`no`); anything else is refused. Unset, sdcmodeler
+behaves as it always has. The HTTP server (`--http`) always bills. `SDCSTUDIO_CA_BUNDLE` works with billing on too.
+
 ## What is not here
 
 Validation (sdcvalidator's server), governance (sdcgovernance's), receipt verification (sdcreceipt's) and bringing existing data across (sdc-agents) are their own registered servers. sdcmodeler composes with them; it does not re-implement them.

@@ -49,8 +49,10 @@ from sdcmodeler.client import (
     ApprovalRefused,
     ApprovalRequired,
     AssemblyRefused,
+    ConfigurationError,
     InsufficientCredits,
     KeyPolicyRefused,
+    LicenseRefused,
     SDCStudioClient,
     SDCStudioError,
     TranslationRefused,
@@ -63,7 +65,7 @@ from sdcmodeler.deliver import _problem_text
 from sdcmodeler import translate as translations
 from sdcmodeler.kits import KitConflictError, write_kit
 from sdcmodeler.manifest import (  # one source with any mirror
-    SERVER_NAME, TOOLS, instructions, quote_catalog, quote_item, quote_result,
+    NO_BILLING_TOOLS, SERVER_NAME, TOOLS, instructions, no_billing_instructions, quote_catalog, quote_item, quote_result,
 )
 from sdcmodeler.pricing import DOWNLOAD_APP_CREDITS
 
@@ -565,6 +567,104 @@ TOOL_HANDLERS = {
 }
 
 
+# ---------------------------------------------------------------------------------------------- no billing
+# An SDCStudio that does not bill (SDCSTUDIO_BILLING=false): the same server, with these handlers for the tools whose
+# billed form checks money. The gate that stays is the one a publish needs: the estimate_id the person saw in this
+# session for this exact title, tree, publish and generate. The client refuses an estimate that names a price, so
+# these handlers never run against a deployment that charges.
+
+def _unbilled_handle_estimate_model(args: dict) -> Any:
+    tree = _object(args, "tree", required=True)
+    title = _string(args, "title", required=True)
+    publish = _boolean(args, "publish", True)
+    generate = _boolean(args, "generate", True) and publish
+    estimate = _without_own("estimate_model", get_client().estimate(tree, title, publish=publish, generate=generate))
+    _estimates[(estimate["estimate_id"], publish, generate)] = estimate
+    return estimate
+
+
+def _unbilled_handle_build_model(args: dict) -> Any:
+    estimate_id = _string(args, "estimate_id", required=True)
+    title = _string(args, "title", required=True)
+    tree = _object(args, "tree", required=True)
+    publish = _boolean(args, "publish", True)
+    generate = _boolean(args, "generate", True) and publish
+    shown = _estimates.get((estimate_id, publish, generate))
+    current = get_client().estimate(tree, title, publish=publish, generate=generate)
+    if shown is None or current["estimate_id"] != estimate_id:
+        raise ValueError(
+            "build_model needs the estimate_id that estimate_model returned for this exact title and tree, "
+            f"estimated with publish {str(publish).lower()} and generate {str(generate).lower()}, in this session; "
+            "run estimate_model with the same settings, show the person what will be reused and made new, then build. "
+            "Publishing cannot be undone."
+        )
+    if current["problems"]:
+        raise ValueError("The tree has problems: " + "; ".join(_problem_text(p) for p in current["problems"]))
+    result = _without_own("build_model", get_client().assemble(
+        title, tree, description=_string(args, "description"), contextual=_object(args, "contextual"),
+        estimate_id=estimate_id, publish=publish, generate=generate))
+    result["estimate"] = current
+    result["requested"] = {"publish": publish, "generate": generate}
+    if result.get("mode") == "mixed":
+        job = result.get("job_ct_id")
+        job_ref = f"job_ct_id {job}" if isinstance(job, str) and _TOKEN.fullmatch(job) else "the job_ct_id in this result"
+        result["next"] = (f"Poll job_status with {job_ref} until completed; its result then says published and "
+                          "generated and carries the model's links.")
+    return result
+
+
+def _unbilled_handle_generate_app(args: dict) -> Any:
+    ct_id = _string(args, "ct_id", required=True)
+    profile = _string(args, "profile", default="lightweight") or "lightweight"
+    c = get_client()
+    generated = c.generate_app(ct_id, profile)
+    path, _charged = c.download_app(ct_id, _output_dir, profile)
+    return {"generated": quote_result(generated, base_url=c.base_url), "path": str(path), "profile": profile}
+
+
+def _unbilled_handle_add_supabase_kit(args: dict) -> Any:
+    ct_id = _string(args, "ct_id", required=True)
+    project = _inside_output_dir(_string(args, "project_dir", default="") or ".", "project_dir")
+    if not project.is_dir():
+        raise ValueError(f"{project} is not a directory: name the project that holds (or will hold) supabase/")
+    kit = get_client().supabase_kit(ct_id)
+    written = write_kit(project, kit)
+    return {"project": str(project), "models": [quote_item(m, get_client().base_url) for m in kit.get("models") or []],
+            "written": written, "next": "supabase db push; supabase functions deploy gate"}
+
+
+def _handle_key(args: dict) -> Any:
+    return {"key": get_client().key(), "billing": "none"}
+
+
+NO_BILLING_QUOTED: dict[str, Any] = {
+    "estimate_model": set(),
+    "build_model": {"next", "requested"},
+    "job_status": set(),
+    "add_supabase_kit": {"project", "models", "written", "next"},
+    "key": {"billing"},
+}
+NO_BILLING_HANDLERS = {
+    "search_components": _handle_search_components,
+    "list_models": _handle_list_models,
+    "get_model": _handle_get_model,
+    "estimate_model": _unbilled_handle_estimate_model,
+    "build_model": _unbilled_handle_build_model,
+    "job_status": _handle_job_status,
+    "download_package": _handle_download_package,
+    "generate_app": _unbilled_handle_generate_app,
+    "add_supabase_kit": _unbilled_handle_add_supabase_kit,
+    "key": _handle_key,
+}
+
+
+def _tables(client: SDCStudioClient) -> tuple[list, dict, dict]:
+    """The tool list, the handlers and the quoting for this client: billed unless it was made with billing off."""
+    if getattr(client, "billing", True) is False:
+        return NO_BILLING_TOOLS, NO_BILLING_HANDLERS, NO_BILLING_QUOTED
+    return TOOLS, TOOL_HANDLERS, QUOTED_RESULTS
+
+
 def _jsonrpc_response(id: Any, result: Any) -> dict:
     return {"jsonrpc": JSONRPC_VERSION, "id": id, "result": result}
 
@@ -602,28 +702,30 @@ def _handle_request(request: Any) -> dict | None:
         requested = params.get("protocolVersion")
         negotiated = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSION
         has_key = bool(get_client().api_key)
+        billed = getattr(get_client(), "billing", True) is not False
         return _jsonrpc_response(req_id, {
             "protocolVersion": negotiated,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-            "instructions": instructions(get_client().base_url, has_key),
+            "instructions": instructions(get_client().base_url, has_key) if billed else no_billing_instructions(has_key),
         })
     if method == "notifications/initialized":
         return None
     if method == "tools/list":
-        return _jsonrpc_response(req_id, {"tools": TOOLS})
+        return _jsonrpc_response(req_id, {"tools": _tables(get_client())[0]})
     if method == "tools/call":
         tool_name = params.get("name", "")
         tool_args = params.get("arguments") or {}
         if not isinstance(tool_name, str) or not isinstance(tool_args, dict):
             return _jsonrpc_error(req_id, -32602, "Invalid params: name must be a string and arguments an object")
-        handler = TOOL_HANDLERS.get(tool_name)
+        _tools, handlers, quoted_results = _tables(get_client())
+        handler = handlers.get(tool_name)
         if handler is None:
             return _jsonrpc_error(req_id, -32601, f"Unknown tool: {tool_name}")
         try:
             result = handler(tool_args)
-            if tool_name in QUOTED_RESULTS:
-                result = quote_result(result, QUOTED_RESULTS[tool_name], get_client().base_url)   # on a copy: what is stored stays as it was
+            if tool_name in quoted_results:
+                result = quote_result(result, quoted_results[tool_name], get_client().base_url)   # on a copy: what is stored stays as it was
             return _jsonrpc_response(req_id, {"content": [{"type": "text", "text": json.dumps(result, default=str)}]})
         except InsufficientCredits as exc:
             if exc.reason:   # a run the server could not fund: it says why; nothing was published or charged
@@ -641,6 +743,8 @@ def _handle_request(request: Any) -> dict | None:
         except TranslationRefused as exc:
             successor = f" Its successor is {token(exc.successor)}; translate that instead." if exc.successor else ""
             return _tool_error(req_id, f"Translation refused ({token(exc.error_type)}): {exc}.{successor} Nothing was created or charged.")
+        except LicenseRefused as exc:
+            return _tool_error(req_id, f"{exc} Tell the person; stop here.")
         except KeyPolicyRefused as exc:
             return _tool_error(req_id, f"The API key refused this ({token(exc.error_type)}): {exc}")
         except ApprovalRequired as exc:
@@ -708,7 +812,11 @@ def main(argv: list[str] | None = None) -> None:
     if not args.http:
         if args.host or args.port or args.allow_origin or args.expose or args.wait_seconds is not None:
             parser.error("--host, --port, --allow-origin, --expose and --wait-seconds need --http")
-        configure(SDCStudioClient(base_url=args.url), output_dir=args.output_dir)
+        try:
+            client = SDCStudioClient(base_url=args.url)
+        except ConfigurationError as exc:   # SDCSTUDIO_BILLING unreadable, or billing off without a URL
+            sys.exit(f"sdcmodeler mcp: {exc}")
+        configure(client, output_dir=args.output_dir)
         if sys.stdin.isatty():
             sys.stderr.write("sdcmodeler mcp: reading JSON-RPC 2.0 on stdin (Ctrl-D to stop)\n")
             sys.stderr.flush()

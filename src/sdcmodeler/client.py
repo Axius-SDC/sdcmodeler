@@ -14,6 +14,14 @@ funds a wallet: that is a person's act at the wallet page.
 A charge above a build key's approval threshold waits for the person (SDCStudio
 4.34.0): it is ``ApprovalRequired``, with the page to approve it on, and nothing
 was spent. Once they approve, the same call sends the approval and spends once.
+
+An SDCStudio that does not bill (``SDCSTUDIO_BILLING=false``, or ``billing=False``):
+``SDCSTUDIO_URL`` is then required, with no default, so the key never leaves for
+another service; estimates carry counts and never a price, and an estimate that
+names a price is refused rather than trusted; ``key()`` replaces ``wallet()``.
+``SDCSTUDIO_CA_BUNDLE`` verifies a deployment's own certificates, billing or not.
+A 403 whose ``error_type`` is ``license_expired`` or ``license_invalid`` is
+``LicenseRefused``: the deployment's license refused the request.
 """
 from __future__ import annotations
 
@@ -125,6 +133,26 @@ class SDCStudioError(Exception):
         super().__init__(message or f"SDCStudio answered {status}: {server_text(body)}")
 
 
+class ConfigurationError(ValueError):
+    """The client's settings contradict each other or name no deployment."""
+
+
+#: ``SDCSTUDIO_BILLING``: unset or one of these means the deployment bills; ``false`` (or ``0``, ``no``) means it
+#: does not. Anything else is refused, so a typo never turns the money checks off.
+BILLING_ON = frozenset({"", "true", "1", "yes"})
+BILLING_OFF = frozenset({"false", "0", "no"})
+
+
+def billing_setting(value: str | None) -> bool:
+    """The value of ``SDCSTUDIO_BILLING`` as a bool; ``ConfigurationError`` for anything not recognised."""
+    text = (value or "").strip().lower()
+    if text in BILLING_ON:
+        return True
+    if text in BILLING_OFF:
+        return False
+    raise ConfigurationError(f"SDCSTUDIO_BILLING must be true or false, not {quoted(value, 40)}.")
+
+
 class InsufficientCredits(SDCStudioError):
     """
     402: the wallet cannot pay. ``estimated_cost_credits`` and ``balance_credits`` are what to tell the person.
@@ -228,6 +256,45 @@ class TranslationRefused(SDCStudioError):
         super().__init__(status, body, _server_said(b, "Translation refused."))
 
 
+class LicenseRefused(SDCStudioError):
+    """The deployment's license refused the request (403, ``error_type`` ``license_expired`` or ``license_invalid``).
+    Its administrator renews or replaces the license; nothing a client sends changes it."""
+
+    ERROR_TYPES = ("license_expired", "license_invalid")
+
+    def __init__(self, status: int, body: Any):
+        self.error_type = body.get("error_type") if isinstance(body, dict) else None
+        super().__init__(status, body, (
+            f"The deployment's license stopped this request ({token(self.error_type)}): "
+            f"{_server_said(body, 'refused')} The deployment's administrator renews or replaces the license."
+        ))
+
+
+def unbilled_local_estimate(tree: dict[str, Any], title: str = "") -> dict[str, Any]:
+    """The local estimate with every price taken out, for a deployment that does not bill and a call without a key:
+    what would be reused and minted, the problems, the counts, the share reused and the estimate_id (of the title and
+    the tree, as such a deployment computes it)."""
+    est = pricing.estimate_tree(tree, title)
+    mint, reuse = est.get("mint", []), est.get("reuse", [])
+    mint_clusters = sum(1 for m in mint if isinstance(m, dict) and m.get("data_type") == "Cluster")
+    reused_leaves = sum(1 for r in reuse if not (isinstance(r, dict) and (r.get("cluster") or r.get("type") == "Cluster")))
+    new_leaves = len(mint) - mint_clusters
+    total = reused_leaves + new_leaves
+    return {
+        "estimate_id": est["estimate_id"],
+        "title": title,
+        "mode": est.get("mode") or ("mixed" if new_leaves else "reuse"),
+        "reuse": reuse,
+        "mint": mint,
+        "problems": est.get("problems", []),
+        "counts": {"reused": len(reuse), "mint_components": new_leaves, "mint_clusters": mint_clusters},
+        "reuse_share": round(reused_leaves / total, 3) if total else None,
+        "billing": "none",
+        "key": None,
+        "source": "local",
+    }
+
+
 def _short(body: Any, n: int = 200) -> str:
     text = body if isinstance(body, str) else json.dumps(body, default=str)
     return text[:n]
@@ -262,15 +329,30 @@ class SDCStudioClient:
         http: httpx.Client | None = None,
         timeout: float = 120.0,
         approval_id: str | None = None,
+        billing: bool | None = None,
+        ca_bundle: str | None = None,
     ):
         if approval_id is not None and not (isinstance(approval_id, str) and _TOKEN.fullmatch(approval_id)):
             raise ValueError(f"`approval_id` is not an SDCStudio approval id: {quoted(approval_id, 80)}")
-        self.base_url = (base_url or os.environ.get("SDCSTUDIO_URL") or DEFAULT_BASE_URL).rstrip("/")
+        #: False for a deployment that does not bill (``SDCSTUDIO_BILLING=false``): no prices, no wallet.
+        self.billing = billing_setting(os.environ.get("SDCSTUDIO_BILLING")) if billing is None else bool(billing)
+        url = base_url or os.environ.get("SDCSTUDIO_URL")
+        if not url and not self.billing:
+            raise ConfigurationError(
+                "Set SDCSTUDIO_URL to the deployment's address (for example https://sdcstudio.example.internal). "
+                "With billing off there is no default: the key is never sent to another service."
+            )
+        self.base_url = (url or DEFAULT_BASE_URL).rstrip("/")
         self.api_key = api_key if api_key is not None else os.environ.get("SDCSTUDIO_API_KEY")
         headers = {"Accept": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Token {self.api_key}"
-        self._http = http or httpx.Client(base_url=self.base_url, headers=headers, timeout=timeout)
+        bundle = ca_bundle or os.environ.get("SDCSTUDIO_CA_BUNDLE")
+        verify: Any = True
+        if bundle:   # the deployment's own certificate authority
+            import ssl
+            verify = ssl.create_default_context(cafile=bundle)
+        self._http = http or httpx.Client(base_url=self.base_url, headers=headers, timeout=timeout, verify=verify)
         if http is not None and self.api_key and "Authorization" not in http.headers:
             http.headers["Authorization"] = f"Token {self.api_key}"
         self._default_project_checked = False
@@ -288,6 +370,8 @@ class SDCStudioClient:
         if resp.is_success:
             return
         body = _body(resp)
+        if resp.status_code == 403 and isinstance(body, dict) and body.get("error_type") in LicenseRefused.ERROR_TYPES:
+            raise LicenseRefused(resp.status_code, body)
         if resp.status_code == 402:
             raise InsufficientCredits(resp.status_code, body)
         if resp.status_code == 403 and isinstance(body, dict) and body.get("error_type") in ("key_scope", "key_spend_limit"):
@@ -426,7 +510,18 @@ class SDCStudioClient:
 
     def wallet(self) -> dict[str, Any]:
         """``balance_credits`` and the auto-reload settings. Credits, at 1,000 per dollar."""
+        if not self.billing:
+            raise SDCStudioError(404, {"error": "This SDCStudio does not bill: there is no wallet."},
+                                 "This SDCStudio does not bill: there is no wallet. key() shows this key's policy.")
         return self._get("/api/v1/wallet/")
+
+    def key(self) -> dict[str, Any] | None:
+        """This key's policy (``key_policy()``), the counterpart of ``wallet()`` on a deployment that does not bill."""
+        return self.key_policy()
+
+    def _refuse_when_not_billing(self, what: str) -> None:
+        if not self.billing:
+            raise ConfigurationError(f"{what} is not offered by an SDCStudio that does not bill (SDCSTUDIO_BILLING=false).")
 
     def key_policy(self) -> dict[str, Any] | None:
         """
@@ -467,6 +562,9 @@ class SDCStudioClient:
         ``estimate_id`` covers both (SDCStudio 4.30.13), so ``assemble`` must be called with the same
         ``publish`` and ``generate``. A default run's ``estimate_id`` is unchanged.
         """
+        if not self.billing:
+            return self._unbilled_estimate(tree, title, allow_retired=allow_retired, deliver=deliver,
+                                           publish=publish, generate=generate, project=project)
         local = pricing.estimate_tree(tree, title, deliver, publish, generate, project)
         if not self.api_key:
             local["source"] = "local"
@@ -488,6 +586,43 @@ class SDCStudioClient:
             return local
         self._raise(resp)
         server = _body(resp)
+        server["source"] = "server"
+        return server
+
+    def _unbilled_estimate(self, tree: dict[str, Any], title: str, *, allow_retired: bool, deliver: list[str] | None,
+                           publish: bool, generate: bool, project: str) -> dict[str, Any]:
+        """The estimate of a deployment that does not bill: counts, problems, the share reused, the estimate_id.
+
+        Its ``estimate_id`` covers the title and the tree only, which is what such a deployment computes (it has no
+        project choice and no deliverables). An answer that names a price is refused: the setting says this deployment
+        does not bill, so a price means the setting is wrong, and the money checks stay on.
+        """
+        if deliver:
+            raise ConfigurationError("Deliverables in one run are not offered by an SDCStudio that does not bill; "
+                                     "build, then fetch the package or application.")
+        if project:
+            raise ConfigurationError("An SDCStudio that does not bill builds into the key owner's default project; "
+                                     "it takes no project.")
+        if not self.api_key:
+            return unbilled_local_estimate(tree, title)
+        payload: dict[str, Any] = {"title": title, "data": tree}
+        if allow_retired:
+            payload["allow_retired"] = True
+        if not publish:
+            payload["publish"] = False
+        if not generate or not publish:
+            payload["generate"] = False
+        resp = self._request("POST", "/api/v1/dmgen/assemble/estimate/", json_body=payload)
+        if resp.status_code == 404:
+            return unbilled_local_estimate(tree, title)
+        self._raise(resp)
+        server = _body(resp)
+        if not isinstance(server, dict) or server.get("billing") != "none" or any(
+                k in server for k in ("total_credits", "mint_credits", "publish_credits", "wallet")):
+            raise ConfigurationError(
+                f"{self.base_url} answered with a price, but SDCSTUDIO_BILLING=false says it does not bill. Nothing was "
+                "built. Unset SDCSTUDIO_BILLING to use this SDCStudio with its money checks."
+            )
         server["source"] = "server"
         return server
 
@@ -519,6 +654,9 @@ class SDCStudioClient:
         would cost more before anything is funded (409 ``cost_above_expected``, raised as ``AssemblyRefused``).
         An older server ignores it.
         """
+        if not self.billing and (deliver or project or expected_total_credits is not None):
+            raise ConfigurationError("An SDCStudio that does not bill takes no deliverables, project or total: "
+                                     "it builds into the key owner's default project and charges nothing.")
         # assemble/ needs the Modeler's default project and answers 400 without one;
         # the PRD's "default project created on first use" (3.1.4) is done here,
         # once per client, until the server does it.
@@ -605,6 +743,7 @@ class SDCStudioClient:
         ``funding``, ``auto_spend``, ``within_key_limit`` and ``problems``. ``project`` defaults, on the server,
         to the caller's default project. Needs a key; there is no local estimate.
         """
+        self._refuse_when_not_billing("Translation")
         if not self.api_key:
             raise ValueError("Translating needs an API key (SDCSTUDIO_API_KEY).")
         return self._translate_post("/api/v1/dmgen/translate/estimate/",
@@ -622,6 +761,7 @@ class SDCStudioClient:
         ``job_ct_id``; poll it with ``job_status`` or ``wait_for_job``. ``publish=False`` makes drafts only, for
         review. A 409 is ``TranslationRefused``. Pass the ``estimate_id`` the person saw, with the same arguments.
         """
+        self._refuse_when_not_billing("Translation")
         payload = self._translate_payload(source, language, project, publish)
         if estimate_id:
             payload["estimate_id"] = estimate_id
