@@ -266,7 +266,7 @@ def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *, allow_origins: 
           client_factory: Callable[[str], SDCStudioClient] | None = None) -> ThreadingHTTPServer:
     """Build the server (not yet serving). Raises ConfigError for a start it refuses."""
     settings = Settings(host, port, check_origins(allow_origins or []), expose,
-                        client_factory or (lambda key: SDCStudioClient(base_url=base_url, api_key=key)))
+                        client_factory or (lambda key: SDCStudioClient(base_url=base_url, api_key=key, billing=True)))
     mcp_server._http_mode = True
     mcp_server._wait_timeout = float(wait_seconds)
     server_class = _Server

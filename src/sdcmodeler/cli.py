@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from sdcmodeler import __version__
-from sdcmodeler.client import _TOKEN, ApprovalRequired, SDCStudioClient, SDCStudioError
+from sdcmodeler.client import _TOKEN, ApprovalRequired, ConfigurationError, SDCStudioClient, SDCStudioError
 from sdcmodeler import deliver as runs
 from sdcmodeler import translate as translations
 from sdcmodeler.kits import KitConflictError, write_kit
@@ -202,6 +202,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("wallet", help="the wallet balance in credits and this key's policy")
     s.set_defaults(func=lambda c, a: {"wallet": c.wallet(), "key": c.key_policy()})
 
+    s = sub.add_parser("key", help="this key's policy: scopes, expiry, status (the command for an SDCStudio that does not bill)")
+    s.set_defaults(func=lambda c, a: {"key": c.key(), "billing": "on" if c.billing else "none"})
+
     s = sub.add_parser("manifest", help="the MCP tools and instructions this release serves, with their SHA-256 (no network)")
     s.add_argument("--hash", action="store_true", help="print only the hash")
     sub.add_parser("mcp", help="run the MCP stdio server (options after `mcp` belong to the server)")
@@ -227,7 +230,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _print({"version": __version__, "manifest_hash": manifest_hash(), "manifest": manifest()})
         return 0
-    client = SDCStudioClient(base_url=args.url, approval_id=getattr(args, "approval", None))
+    try:
+        client = SDCStudioClient(base_url=args.url, approval_id=getattr(args, "approval", None))
+    except ConfigurationError as exc:   # SDCSTUDIO_BILLING unreadable, or billing off without a URL
+        sys.stderr.write(f"{exc}\n")
+        return 1
     if sys.stdin.isatty() and not getattr(args, "yes", False):   # --yes is for scripts: nobody is asked
         client.on_approval = _ask_approval
     try:
@@ -246,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write(f"Once it is approved, run the same command again with --approval {exc.approval_id}\n")
         sys.stderr.write("A job that runs with nobody to ask needs a build key with auto-spend.\n")
         return 1
-    except (SDCStudioError, KitConflictError, runs.RunRefused) as exc:
+    except (SDCStudioError, KitConflictError, runs.RunRefused, ConfigurationError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 1
     finally:

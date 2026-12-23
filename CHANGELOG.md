@@ -6,6 +6,27 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.14.0] - 2026-12-23
+
+sdcmodeler works with an SDCStudio that does not bill.
+
+### Added
+- `SDCSTUDIO_BILLING=false` (or `SDCStudioClient(billing=False)`) for an SDCStudio that does not bill:
+  - `SDCSTUDIO_URL` is required, with no default.
+  - Estimates carry counts, `reuse_share`, `billing: "none"` and an `estimate_id` of the title and the tree, never a
+    price. An estimate that names a price is refused (`ConfigurationError`), so the money checks stay on against a
+    deployment that charges.
+  - The MCP server serves its own tool list and instructions, with no price, wallet or `confirm_charge`; `key`
+    replaces `wallet`. `build_model` still needs the `estimate_id` the person saw in this session.
+  - Deliverables in one run, translation and a project choice are refused.
+  - The CLI has `key`.
+- `SDCSTUDIO_CA_BUNDLE` (or `ca_bundle=`): verify a deployment's own certificates.
+- `LicenseRefused`: a 403 with `error_type` `license_expired` or `license_invalid`.
+
+### Unchanged
+- With `SDCSTUDIO_BILLING` unset the tools, the instructions and the manifest are 4.13.1's (the manifest hash is the
+  same). The HTTP server always bills. A value other than true or false is refused.
+
 ## [4.13.1] - 2026-12-19
 
 ### Fixed
