@@ -159,6 +159,7 @@ def plan(client: SDCStudioClient, tree: dict[str, Any], title: str,
     when it does not say), ``funding`` and ``will_publish`` (server mode), ``refusals`` (why the run
     would be refused before anything is built; empty when it can run), and the raw ``estimate``.
     """
+    client._refuse_when_not_billing("Building and delivering in one run")
     items = parse_deliver(deliver)
     estimate = client.estimate(tree, title, deliver=items, project=project)
     server = _server_runs(estimate)

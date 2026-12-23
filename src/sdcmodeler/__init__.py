@@ -17,15 +17,17 @@ servers: sdcvalidator validates, sdcgovernance governs, sdcreader reads,
 sdcmodeler models. It also names the concept SDCStudio already has: every user
 is a Modeler, and the Modeler's projects scope every call.
 """
-__version__ = "4.13.1"
+__version__ = "4.14.0"
 
 from sdcmodeler.client import (  # noqa: E402
     ApprovalRefused,
     ApprovalRequired,
     AssemblyRefused,
+    ConfigurationError,
     TranslationRefused,
     InsufficientCredits,
     KeyPolicyRefused,
+    LicenseRefused,
     SDCStudioClient,
     SDCStudioError,
 )
@@ -41,5 +43,7 @@ __all__ = [
     "ApprovalRefused",
     "AssemblyRefused",
     "TranslationRefused",
+    "LicenseRefused",
+    "ConfigurationError",
     "estimate_tree",
 ]
