@@ -7,6 +7,17 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 
+## Which one do I need?
+
+Two open-source tools build data models in SDCStudio. Choose by what you are starting from:
+
+| You are starting from | Use | What it does |
+|---|---|---|
+| **Data you already have**: a database, CSV or JSON files, a data dictionary | **[SDC Agents](https://github.com/SemanticDataCharter/SDC_Agents)** | Reads the structure of your data, suggests published components that match each column, and builds the model from them |
+| **Something you are building**: an app, or a new feature in one | **sdcmodeler** (this project) | Searches the catalog for components to reuse, shows you the cost, builds the model, and delivers its package, an application or a Supabase kit |
+
+Both work with any MCP client, such as Claude or Cursor, and both build from the same catalog of published components. You can use them together: model your existing data with SDC Agents, then use sdcmodeler to generate an application from that model.
+
 ## Why
 
 An agent that builds a feature decides a data model at that moment. With sdcmodeler the data is modeled in SDC by default: the agent searches the catalog first, reuses published components wherever one fits, mints only what is new, publishes the model, and takes the package. The result is interoperable because it is composed from shared, published components, and verifiable because every record validates against a published schema.

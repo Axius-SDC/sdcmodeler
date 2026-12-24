@@ -6,6 +6,9 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+### Documentation
+- The README opens with "Which one do I need?": SDC Agents when you start from data you already have, sdcmodeler when you start from something you are building.
+
 ## [4.14.0] - 2026-12-23
 
 sdcmodeler works with an SDCStudio that does not bill.
