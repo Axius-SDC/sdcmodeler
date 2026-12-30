@@ -508,6 +508,48 @@ class SDCStudioClient:
         self.set_default_project(project["ct_id"])
         return project["ct_id"]
 
+    def project(self, ct_id: str) -> dict[str, Any]:
+        """One project the key's user can see: its name, ``is_public`` and ``my_role`` in its team."""
+        return self._get(f"/api/v1/dmgen/projects/{segment(ct_id, 'project')}/")
+
+    def projects_you_are_in(self) -> list[dict[str, Any]]:
+        """The projects the user owns or is on the team of; never public projects of other people."""
+        body = self._get("/api/v1/dmgen/projects/", scope="owned_or_team", page_size=100)
+        rows = body.get("results") if isinstance(body, dict) else body
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+    # ------------------------------------------------------------------ ontologies (key; free)
+
+    def ontologies(self, *, held: str | None = None, project: str | None = None, page: int = 1) -> dict[str, Any]:
+        """One page of ontologies: ``held="me"`` for the user's own, ``project`` for those attached to one."""
+        return self._get("/api/v1/dmgen/ontologies/", held=held, project=project, page=page)
+
+    def ontology(self, ct_id: str) -> dict[str, Any]:
+        return self._get(f"/api/v1/dmgen/ontologies/{segment(ct_id)}/")
+
+    def download_ontology(self, ct_id: str) -> tuple[bytes, str]:
+        """The stored file and its name."""
+        return self._fetch_bytes(f"/api/v1/dmgen/ontologies/{segment(ct_id)}/file/")
+
+    def upload_ontology(self, fields: dict[str, str], filename: str, content: bytes, media_type: str) -> dict[str, Any]:
+        """Store an ontology (``sdcmodeler.ontologies`` checks and plans it first). ``is_public`` is refused here:
+        making an ontology public is a person's act in SDCStudio."""
+        if "is_public" in fields:
+            raise ValueError("sdcmodeler uploads private ontologies only.")
+        return self._send_file("/api/v1/dmgen/ontologies/", fields, filename, content, media_type)
+
+    def replace_ontology_file(self, ct_id: str, filename: str, content: bytes, media_type: str) -> dict[str, Any]:
+        return self._send_file(f"/api/v1/dmgen/ontologies/{segment(ct_id)}/replace-file/", {}, filename, content, media_type)
+
+    def attach_ontology(self, ct_id: str, project: str) -> dict[str, Any]:
+        return self._post(f"/api/v1/dmgen/ontologies/{segment(ct_id)}/projects/", {"project": segment(project, "project")})
+
+    def _send_file(self, path: str, fields: dict[str, str], filename: str, content: bytes, media_type: str) -> Any:
+        """A multipart request. It is free, so it never waits for an approval and never carries one."""
+        resp = self._http.post(path, data=fields, files={"file": (filename, content, media_type)})
+        self._raise(resp)
+        return _body(resp)
+
     def wallet(self) -> dict[str, Any]:
         """``balance_credits`` and the auto-reload settings. Credits, at 1,000 per dollar."""
         if not self.billing:

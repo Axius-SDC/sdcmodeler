@@ -6,6 +6,18 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+### Added
+- Private ontologies, so the components you build can link to your own terms. All of it is free:
+  - `sdcmodeler ontology upload` stores a Turtle or N-Triples file as a private ontology and attaches it to a project.
+  - `sdcmodeler ontology replace` gives it a new file in every project that uses it. SDCStudio does not keep the present
+    file, so sdcmodeler saves a copy beside the new one first, and replaces nothing when it cannot.
+  - `sdcmodeler ontology list` and `sdcmodeler ontology attach`.
+  - The MCP tools `list_ontologies`, `upload_ontology`, `replace_ontology` and `attach_ontology`, with and without
+    billing. Nothing is sent until the person has seen a summary that says whose team will be able to read the ontology.
+  - Checked before anything is sent: the file type, 10 MB, UTF-8, the namespace, and that the file is not a column map.
+  - The tools read files only inside `--output-dir`. A server open to a network (`--expose`) reads none.
+- The manifest hash changes.
+
 ### Documentation
 - The README opens with "Which one do I need?": SDC Agents when you start from data you already have, sdcmodeler when you start from something you are building.
 

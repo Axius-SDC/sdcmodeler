@@ -10,6 +10,7 @@ from pathlib import Path
 from sdcmodeler import __version__
 from sdcmodeler.client import _TOKEN, ApprovalRequired, ConfigurationError, SDCStudioClient, SDCStudioError
 from sdcmodeler import deliver as runs
+from sdcmodeler import ontologies
 from sdcmodeler import translate as translations
 from sdcmodeler.kits import KitConflictError, write_kit
 
@@ -67,6 +68,23 @@ def _translate(c, a):
     result["plan"] = shown
     result["authorized_by"] = authorized_by
     return result
+
+
+def _ontology(plan_of):
+    """A command that changes who can read an ontology, or what is in it: show the plan, ask, then run it."""
+    def run(c, a):
+        plan = plan_of(c, a)
+        if a.plan:
+            return {k: plan[k] for k in ("action", "summary", "request")}
+        if not a.yes:
+            sys.stderr.write(plan["summary"] + "\nProceed? [y/N] ")
+            sys.stderr.flush()
+            if not sys.stdin.isatty() or sys.stdin.readline().strip().lower() not in ("y", "yes"):
+                raise ontologies.OntologyRefused("Not approved; nothing was changed. Use --yes to approve without the prompt.")
+        else:
+            sys.stderr.write(plan["summary"] + "\n")
+        return ontologies.RUN[plan["action"]](c, plan)
+    return run
 
 
 def _funding_line(plan) -> str:
@@ -194,6 +212,33 @@ def build_parser() -> argparse.ArgumentParser:
         return {"models": kit["models"], "written": write_kit(a.project, kit), "charged": kit.get("charged")}
     s.set_defaults(func=_kit)
 
+    s = sub.add_parser("ontology", help="your private ontologies: upload, replace, list, attach (free)")
+    on = s.add_subparsers(dest="ontology_command", required=True)
+    s = on.add_parser("upload", help="upload a Turtle or N-Triples file as a private ontology and attach it to a project")
+    s.add_argument("file")
+    s.add_argument("--abbrev", required=True, help="a short name for the namespace, at most 15 characters")
+    s.add_argument("--namespace", required=True, help="the address its terms start with, usually ending in # or /")
+    s.add_argument("--project", default="", help="the ct_id of the project; its team can then read the ontology "
+                                                 "(left out: your projects are listed and nothing is sent)")
+    s.add_argument("--description", default="")
+    s.set_defaults(func=_ontology(lambda c, a: ontologies.plan_upload(c, a.file, a.abbrev, a.namespace, a.project, a.description)))
+    changes = [s]
+    s = on.add_parser("replace", help="give an ontology a new file, in every project that uses it; the present file is saved first")
+    s.add_argument("ct_id"); s.add_argument("file")
+    s.set_defaults(func=_ontology(lambda c, a: ontologies.plan_replace(c, a.ct_id, a.file)))
+    changes.append(s)
+    s = on.add_parser("attach", help="let another project use an ontology you hold")
+    s.add_argument("ct_id")
+    s.add_argument("--project", default="", help="the ct_id of the project (left out: your projects are listed)")
+    s.set_defaults(func=_ontology(lambda c, a: ontologies.plan_attach(c, a.ct_id, a.project)))
+    changes.append(s)
+    for s in changes:
+        s.add_argument("--plan", action="store_true", help="say what would happen and stop; nothing is sent")
+        s.add_argument("--yes", action="store_true", help="approve without the prompt (for scripts)")
+    s = on.add_parser("list", help="the ontologies you hold, or those attached to a project")
+    s.add_argument("--project", default=None)
+    s.set_defaults(func=lambda c, a: ontologies.listed(c, a.project))
+
     for name in ("build", "ship", "translate", "app", "kit"):   # the commands that spend
         sub.choices[name].add_argument(
             "--approval", default=None, type=_approval_id, metavar="ID",
@@ -244,7 +289,8 @@ def main(argv: list[str] | None = None) -> int:
         # published but a deliverable failed (or translated drafts were left unpublished); a script should notice either.
         if isinstance(result, dict) and result.get("status") == "in_flight":
             return 3
-        if isinstance(result, dict) and result.get("status") == "drafts_unpublished":
+        # An ontology stored but not loaded cannot be searched yet: 2 as well.
+        if isinstance(result, dict) and result.get("status") in ("drafts_unpublished", "not_loaded"):
             return 2
         return 2 if isinstance(result, dict) and result.get("failed") else 0
     except ApprovalRequired as exc:
@@ -253,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write(f"Once it is approved, run the same command again with --approval {exc.approval_id}\n")
         sys.stderr.write("A job that runs with nobody to ask needs a build key with auto-spend.\n")
         return 1
-    except (SDCStudioError, KitConflictError, runs.RunRefused, ConfigurationError) as exc:
+    except (SDCStudioError, KitConflictError, runs.RunRefused, ontologies.OntologyRefused, ConfigurationError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 1
     finally:

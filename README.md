@@ -116,6 +116,8 @@ A JSON-RPC 2.0 stdio server, no SDK, the way sdcvalidator and sdcgovernance are 
 | `estimate_translation` | what translating a published model or component into another language would reuse, copy and cost, and which enumeration values have no definition IRI; returns `estimate_id`; never spends, even with auto-spend | no |
 | `translate_model` | translate and publish (or `review: true` for drafts); needs the `estimate_id` the person saw, or an auto-spend key | yes |
 | `wallet` | balance in credits and the key's policy | no |
+| `list_ontologies` | the ontologies the person holds, or those attached to a project | no |
+| `upload_ontology`, `replace_ontology`, `attach_ontology` | a private ontology for a project's components to link to; each answers with a summary first and needs `confirm` after the person has agreed; files are read only inside `--output-dir` | no |
 
 **The policy lives in the server.** No spend without an estimate shown: `build_model` takes the `estimate_id` that `estimate_model` returned for the same title and tree in this process. Stop at the key's limit: a build whose estimate exceeds what the key may still spend is refused before the server is asked. Never pay: a 402 is reported with the wallet page's address and the tool stops. One approval per run: `build_and_deliver` follows the run's total the person saw, which covers the application or kit charge, so it needs no `confirm_charge`. No tool takes a URL, a key or a payment method as an argument; over stdio the key is the environment the server starts with, and over HTTP it is the caller's request header.
 
@@ -134,7 +136,7 @@ It is locked down by default:
 - A request with an `Origin` header is refused with 403 unless that origin is listed with `--allow-origin https://app.example.com` (repeatable; exact origins only, never `*`). CORS headers go only to a listed origin. On 127.0.0.1 the `Host` header must name the loopback address too.
 - Each request gets one JSON answer; there is no event stream (`GET` gets 405). A run waits up to 15 seconds for its job (`--wait-seconds`) and then answers `in_flight` with the job to poll.
 
-Tools that write files write on the machine running the server, inside its `--output-dir`.
+Tools that write files write on the machine running the server, inside its `--output-dir`. `upload_ontology` and `replace_ontology` read their file there too, so they refuse when the server listens on a network address: any caller's key could otherwise send another person's file to its own account. If you put a proxy in front of a server on 127.0.0.1, keep no ontologies in that directory that its callers should not have.
 
 **One manifest.** The tool list and the server instructions live in `sdcmodeler.manifest`, the single source for this server and any server that mirrors its tools. `sdcmodeler manifest` prints them with their SHA-256 (`--hash` prints only the hash); each release publishes both on its GitHub release, so a host that pins tools can see when they change.
 
@@ -204,6 +206,28 @@ sdcmodeler package <ct_id> --dir ./packages
 ```
 
 Builds land in the Modeler's default project, created on first use if there is none.
+
+### Your own terms
+
+SDCStudio links new components to the terms of standard ontologies. To have it consider your own terms too, upload your ontology to the project first: a build links each new component as it makes it, and a published component keeps the links it has.
+
+```bash
+sdcmodeler ontology upload terms.ttl --abbrev clinic --namespace https://yourdomain/terms# --project PROJECT_ID
+```
+
+It says what will be sent and who will be able to read it, and asks. Leave out `--project` to see your projects. The ontology is private: it is shared with the project's team, not with other users. Making one public is done in SDCStudio.
+
+| Command | Does |
+|---|---|
+| `ontology upload FILE` | stores a Turtle (`.ttl`) or N-Triples (`.nt`) file, at most 10 MB, and attaches it to the project |
+| `ontology list` | the ontologies you hold with their ids, or with `--project` those attached to a project |
+| `ontology replace ID FILE` | gives it a new file in every project that uses it |
+| `ontology attach ID --project PROJECT_ID` | lets another project use it |
+
+- **Replacing keeps a copy.** SDCStudio does not keep the present file, so it is saved beside the new one first, with the time in its name. Replace again with that copy to go back. SDCStudio does not say which terms a new file no longer has.
+- **A wrong file stays on your machine.** That includes [OntoDraft](https://github.com/SemanticDataCharter/OntoDraft)'s private column map, also when it was renamed.
+- **In scripts**, `--yes` approves without the prompt and `--plan` only says what would happen. The exit code is 2 when SDCStudio stored the file and could not load it; choose Reprocess on the ontology's page.
+- All of it is free, and needs a key that can build.
 
 ### In one run
 
@@ -303,7 +327,7 @@ With billing off:
 - Estimates carry counts, the share reused and the `estimate_id`, never a price. An estimate that names a price is
   refused, so a wrong setting never turns the money checks off against a deployment that charges.
 - The MCP server serves `search_components`, `list_models`, `get_model`, `estimate_model`, `build_model`,
-  `job_status`, `download_package`, `generate_app`, `add_supabase_kit` and `key`. `build_model` still needs the
+  `job_status`, `download_package`, `generate_app`, `add_supabase_kit`, `key` and the four ontology tools. `build_model` still needs the
   `estimate_id` the person saw in this session, since publishing cannot be undone; there is no `confirm_charge`.
 - Deliverables in one run (`build_and_deliver`, `ship`), translation and a project choice are not offered: such a
   deployment builds into the key owner's default project.

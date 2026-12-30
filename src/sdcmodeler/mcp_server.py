@@ -62,6 +62,7 @@ from sdcmodeler.client import (
 )
 from sdcmodeler import deliver as runs
 from sdcmodeler.deliver import _problem_text
+from sdcmodeler import ontologies
 from sdcmodeler import translate as translations
 from sdcmodeler.kits import KitConflictError, write_kit
 from sdcmodeler.manifest import (  # one source with any mirror
@@ -81,6 +82,8 @@ _request_client: contextvars.ContextVar[SDCStudioClient | None] = contextvars.Co
 _request_key_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("sdcmodeler_key_id", default=None)
 #: True while the HTTP transport serves: then no call runs without a request's own key (the environment's is never used).
 _http_mode = False
+#: The HTTP server listens on a network address (``--expose``): it then reads no files for its callers.
+_exposed = False
 #: How long a run waits for its job before answering in_flight (shorter over HTTP, where callers time out).
 _wait_timeout = 900.0
 
@@ -141,6 +144,8 @@ _estimates = _PerKeyStore()
 _plans = _PerKeyStore()
 #: estimate_id -> the translation's plan: translate_model follows the total the person saw (per key).
 _translations = _PerKeyStore()
+#: plan_id -> True: an ontology is uploaded, replaced or attached only after its summary was given (per key).
+_ontology_plans = _PerKeyStore()
 _output_dir: Path = Path(os.environ.get("SDCMODELER_OUTPUT_DIR", ".")).resolve()
 
 
@@ -153,6 +158,7 @@ def configure(client: SDCStudioClient | None = None, output_dir: str | Path | No
     _estimates.clear()
     _plans.clear()
     _translations.clear()
+    _ontology_plans.clear()
     return _client
 
 
@@ -533,6 +539,55 @@ def _handle_wallet(args: dict) -> Any:
     return {"wallet": c.wallet(), "key": c.key_policy()}
 
 
+# ---------------------------------------------------------------------------------------------- ontologies
+
+def _ontology_file(args: dict) -> Path:
+    if _exposed:   # another caller's files may be in the directory, and any key could send them to its own account
+        raise ValueError("This server is open to a network, so it does not read files. Use `sdcmodeler ontology` in a "
+                         "terminal, or a server on your own machine.")
+    return _inside_output_dir(_string(args, "file", required=True), "file")
+
+
+def _confirmed(args: dict, plan: dict) -> dict:
+    """Run a plan the person has seen in this session; otherwise answer with its summary and send nothing."""
+    if _boolean(args, "confirm", False) and _ontology_plans.pop(plan["plan_id"], None):
+        return ontologies.RUN[plan["action"]](get_client(), plan)
+    _ontology_plans[plan["plan_id"]] = True
+    return {"needs_confirm": True, "summary": plan["summary"],
+            "next": "Nothing was sent. Show the person the summary; after they agree, call again with the same arguments "
+                    "and confirm true."}
+
+
+def _handle_list_ontologies(args: dict) -> Any:
+    return ontologies.listed(get_client(), _string(args, "project").strip() or None)
+
+
+def _handle_upload_ontology(args: dict) -> Any:
+    return _confirmed(args, ontologies.plan_upload(
+        get_client(), _ontology_file(args), _string(args, "namespace_abbrev", required=True).strip(),
+        _string(args, "namespace_uri", required=True).strip(), _string(args, "project").strip(), _string(args, "description")))
+
+
+def _handle_replace_ontology(args: dict) -> Any:
+    return _confirmed(args, ontologies.plan_replace(
+        get_client(), _string(args, "ct_id", required=True).strip(), _ontology_file(args)))
+
+
+def _handle_attach_ontology(args: dict) -> Any:
+    return _confirmed(args, ontologies.plan_attach(
+        get_client(), _string(args, "ct_id", required=True).strip(), _string(args, "project").strip()))
+
+
+ONTOLOGY_HANDLERS = {
+    "list_ontologies": _handle_list_ontologies,
+    "upload_ontology": _handle_upload_ontology,
+    "replace_ontology": _handle_replace_ontology,
+    "attach_ontology": _handle_attach_ontology,
+}
+_OWN_ONTOLOGY_FIELDS = {"needs_confirm", "summary", "next", "saved_copy"}
+ONTOLOGY_QUOTED: dict[str, Any] = dict.fromkeys(ONTOLOGY_HANDLERS, _OWN_ONTOLOGY_FIELDS)
+
+
 #: Tools whose results carry labels and values from estimates, builds and jobs, quoted as data (4.8.2).
 #: Each maps to the top-level fields sdcmodeler writes (True: the whole result is its own); the rest is the server's.
 QUOTED_RESULTS: dict[str, Any] = {
@@ -544,6 +599,7 @@ QUOTED_RESULTS: dict[str, Any] = {
     "job_status": set(),
     "add_supabase_kit": {"project", "models", "written", "next"},
     "wallet": set(),
+    **ONTOLOGY_QUOTED,
 }
 #: Tools that quote their own results: the catalog tools (with the catalog notice), and generate_app (the server's
 #: answer about the generation, under ``generated``); and download_package, whose result is sdcmodeler's alone (the
@@ -564,6 +620,7 @@ TOOL_HANDLERS = {
     "generate_app": _handle_generate_app,
     "add_supabase_kit": _handle_add_supabase_kit,
     "wallet": _handle_wallet,
+    **ONTOLOGY_HANDLERS,
 }
 
 
@@ -643,6 +700,7 @@ NO_BILLING_QUOTED: dict[str, Any] = {
     "job_status": set(),
     "add_supabase_kit": {"project", "models", "written", "next"},
     "key": {"billing"},
+    **ONTOLOGY_QUOTED,
 }
 NO_BILLING_HANDLERS = {
     "search_components": _handle_search_components,
@@ -655,6 +713,7 @@ NO_BILLING_HANDLERS = {
     "generate_app": _unbilled_handle_generate_app,
     "add_supabase_kit": _unbilled_handle_add_supabase_kit,
     "key": _handle_key,
+    **ONTOLOGY_HANDLERS,
 }
 
 
