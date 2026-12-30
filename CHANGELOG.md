@@ -4,7 +4,118 @@ All notable changes to `sdcmodeler` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/); versions carry the leading 4
 of the SDC4 reference model.
 
-## [Unreleased]
+## [4.15.0] - 2026-12-30
+
+Upload your own ontology from the terminal or through an assistant.
+
+### Added
+- Private ontologies, so the components you build can link to your own terms. All of it is free:
+  - `sdcmodeler ontology upload` stores a Turtle or N-Triples file as a private ontology and attaches it to a project.
+  - `sdcmodeler ontology replace` gives it a new file in every project that uses it. SDCStudio does not keep the present
+    file, so sdcmodeler saves a copy beside the new one first, and replaces nothing when it cannot.
+  - `sdcmodeler ontology list` and `sdcmodeler ontology attach`.
+  - The MCP tools `list_ontologies`, `upload_ontology`, `replace_ontology` and `attach_ontology`, with and without
+    billing. Nothing is sent until the person has seen a summary that says whose team will be able to read the ontology.
+  - Checked before anything is sent: the file type, 10 MB, UTF-8, the namespace, and that the file is not a column map.
+  - The tools read files only inside `--output-dir`. A server open to a network (`--expose`) reads none.
+- The manifest hash changes.
+
+### Documentation
+- The README opens with "Which one do I need?": SDC Agents when you start from data you already have, sdcmodeler when you start from something you are building.
+
+## [4.14.0] - 2026-12-23
+
+sdcmodeler works with an SDCStudio that does not bill.
+
+### Added
+- `SDCSTUDIO_BILLING=false` (or `SDCStudioClient(billing=False)`) for an SDCStudio that does not bill:
+  - `SDCSTUDIO_URL` is required, with no default.
+  - Estimates carry counts, `reuse_share`, `billing: "none"` and an `estimate_id` of the title and the tree, never a
+    price. An estimate that names a price is refused (`ConfigurationError`), so the money checks stay on against a
+    deployment that charges.
+  - The MCP server serves its own tool list and instructions, with no price, wallet or `confirm_charge`; `key`
+    replaces `wallet`. `build_model` still needs the `estimate_id` the person saw in this session.
+  - Deliverables in one run, translation and a project choice are refused.
+  - The CLI has `key`.
+- `SDCSTUDIO_CA_BUNDLE` (or `ca_bundle=`): verify a deployment's own certificates.
+- `LicenseRefused`: a 403 with `error_type` `license_expired` or `license_invalid`.
+
+### Unchanged
+- With `SDCSTUDIO_BILLING` unset the tools, the instructions and the manifest are 4.13.1's (the manifest hash is the
+  same). The HTTP server always bills. A value other than true or false is refused.
+
+## [4.13.1] - 2026-12-19
+
+### Fixed
+- `estimate_model` and `build_model` said a new cluster costs 200 credits. The model's top cluster is in the model's
+  500, as SDCStudio prices it and `pricing.py` already said; 200 is for each new component and each other new cluster.
+  A tree of three new components under a new top cluster is 1,100 credits, not 1,300. The manifest hash changes.
+
+## [4.13.0] - 2026-12-19
+
+The tools describe SDCStudio 4.35.0's declared constraints, so an assistant can put the limits a person asks for
+into the tree instead of into a description. The manifest hash changes; the tools' names and inputs do not.
+
+### Changed
+- `estimate_model`, `build_model` and `build_and_deliver` describe the tree in full (`manifest.TREE`): a new
+  component's `constraints` for each type (allowed values with their definition IRIs, lengths, a pattern, a default,
+  bounds, digits, a temporal's forms), and `required` on a component, new or reused, which makes its cluster refuse
+  a record without it. Limits written only in a description are not enforced, and a member not marked required is
+  optional.
+- `estimate_model` says the result shows each new component's constraints and which members are required
+  (`will_publish.items`), and the tree's warnings.
+- `search_components` says a description is its modeler's words and may name limits the component does not
+  enforce: to limit a value, declare a new component with constraints, which the build reuses a published one for
+  only where the label and the constraints match.
+
+## [4.12.0] - 2026-12-17
+
+Works with SDCStudio 4.34.0's two key types: build keys (`sdcstudio_build_...`) and run keys (`sdcstudio_run_...`).
+Older `sdcs_` keys keep working. sdcmodeler needs a build key: SDCStudio refuses a run key on the REST API it calls.
+The MCP tools and instructions are unchanged, and so is the manifest hash.
+
+### Added
+- A charge above a build key's approval threshold waits for the person (SDCStudio's `403 approval_required`).
+  sdcmodeler shows the approval page, says nothing was spent, and sends the same request again with the
+  `SDC-Approval` header once the person has approved.
+  - Client: `ApprovalRequired` (`approval_required`, `approval_pending`), with `approval_url`, `approval_id` and
+    `estimated_cost_credits`. The client remembers the approval, so the same call made again carries it.
+    `SDCStudioClient(approval_id=...)` carries one into another process, and `on_approval` is called when a
+    request waits.
+  - Client: `ApprovalRefused` (`approval_denied`, `approval_used`, `approval_mismatch`, `approval_expired`).
+  - CLI: `build`, `ship`, `translate`, `app` and `kit` print the page and wait at a terminal. Without one, or with
+    `--yes`, they stop and print the `--approval ID` to run the same command with.
+  - MCP: the tool returns the page; calling it again with the same arguments after the approval spends once.
+  - The page is given as a link only when it is on the deployment sdcmodeler is set to use.
+
+### Changed
+- `sdcmodeler mcp --http` accepts `sdcstudio_build_` and `sdcstudio_run_` keys as well as `sdcs_` ones.
+
+### Fixed
+- `key_policy()` finds this key's row by the prefix the server shows, whatever its length, so a new key's limits and
+  auto-spend are seen. Rows from SDCStudio 4.34.0 also carry `type` (`build`, `run`, or null for an older key).
+
+### Removed
+- The constant `sdcmodeler.client.KEY_PREFIX_SHOWN`: a key's shown prefix no longer has one length.
+
+## [4.11.0] - 2026-12-12
+
+The person confirms the project a build or translation publishes into, as SDCStudio does from 4.33.0 (#39). MCP
+callers of `build_model`, `build_and_deliver` and `translate_model` must now send `project`: the ct_id of the
+project the estimate named, after the person confirmed it. This is a change for every MCP client of these tools.
+The CLI is unchanged.
+
+### Changed
+- `estimate_model` and `estimate_translation` take an optional `project`. The estimate names the project the run
+  publishes into (`will_publish.project`, with whether it is public) and lists the projects the person may choose
+  under `projects`, from an SDCStudio that has the project choice.
+- `build_model`, `build_and_deliver` and `translate_model` require `project` and refuse, before any call to
+  SDCStudio, a build or translation without it. They refuse one whose project differs from the estimate's.
+  Against an SDCStudio that names no project, the run goes into the default project as before.
+- `client.estimate` and `client.assemble` take `project`, and a named project joins the `estimate_id`, as
+  SDCStudio's does. An estimate made without one hashes as before.
+- `build_and_deliver` no longer says it publishes into a private default project. The download descriptions spell
+  out GQL as the ISO graph query language, not GraphQL.
 
 ### Added
 - **`sdcmodeler mcp --http` serves MCP 2026-07-28 as well**, statelessly, beside the 2025-11-25 handshake, on the same

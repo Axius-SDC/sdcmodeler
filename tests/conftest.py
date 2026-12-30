@@ -7,6 +7,8 @@ from sdcmodeler.client import SDCStudioClient
 
 BASE = "https://sdcstudio.test.local"
 KEY = "sdcs_" + "a" * 48
+BUILD_KEY = "sdcstudio_build_" + "c" * 48
+RUN_KEY = "sdcstudio_run_" + "d" * 48
 
 
 class Fake:
@@ -35,9 +37,9 @@ class Fake:
             return httpx.Response(status, content=body, headers=headers)
         return httpx.Response(status, json=body, headers=headers)
 
-    def client(self, api_key=KEY) -> SDCStudioClient:
+    def client(self, api_key=KEY, **kwargs) -> SDCStudioClient:
         http = httpx.Client(transport=httpx.MockTransport(self.handler), base_url=BASE)
-        return SDCStudioClient(base_url=BASE, api_key=api_key, http=http)
+        return SDCStudioClient(base_url=BASE, api_key=api_key, http=http, **kwargs)
 
 
 @pytest.fixture
@@ -47,3 +49,19 @@ def fake():
 
 def body_of(request: httpx.Request):
     return json.loads(request.content) if request.content else {}
+
+
+#: The tools that publish into a project the person confirmed (remote MCP PRD 3.19), and the default project
+#: the fake SDCStudio names.
+CONFIRMS_PROJECT = ("build_model", "build_and_deliver", "translate_model")
+DEFAULT_PROJECT = "p-default"
+
+
+def confirmed(name, arguments):
+    """The call as an assistant sends it once the person confirmed the project: the default one, unless the call
+    names a project, or sends ``project`` as None to leave it out."""
+    if name not in CONFIRMS_PROJECT or not isinstance(arguments, dict):
+        return arguments
+    if "project" in arguments:
+        return {k: v for k, v in arguments.items() if not (k == "project" and v is None)}
+    return {**arguments, "project": DEFAULT_PROJECT}

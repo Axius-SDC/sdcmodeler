@@ -13,6 +13,8 @@ def rpc(method, params=None, id=1):
 
 
 def call(name, arguments):
+    from tests.conftest import confirmed
+    arguments = confirmed(name, arguments)
     r = rpc("tools/call", {"name": name, "arguments": arguments})
     result = r["result"]
     text = result["content"][0]["text"]
@@ -42,7 +44,8 @@ def test_initialize_and_tools_list():
     assert r["result"]["protocolVersion"] == "2025-06-18"
     assert "wallet" in r["result"]["instructions"]
     tools = rpc("tools/list")["result"]["tools"]
-    assert [t["name"] for t in tools] == ["search_components", "list_models", "get_model", "estimate_model", "build_model", "build_and_deliver", "estimate_translation", "translate_model", "job_status", "download_package", "generate_app", "add_supabase_kit", "wallet"]
+    assert [t["name"] for t in tools] == ["search_components", "list_models", "get_model", "estimate_model", "build_model", "build_and_deliver", "estimate_translation", "translate_model", "job_status", "download_package", "generate_app", "add_supabase_kit", "wallet",
+                                          "list_ontologies", "upload_ontology", "replace_ontology", "attach_ontology"]
 
 
 def test_build_needs_the_estimate_the_person_saw(bound):

@@ -54,7 +54,7 @@ def _walk(node: dict[str, Any], path: str, reuse: list, mint: list, problems: li
 
 
 def estimate_tree(tree: dict[str, Any], title: str = "", deliver: list[str] | None = None,
-                  publish: bool = True, generate: bool = True) -> dict[str, Any]:
+                  publish: bool = True, generate: bool = True, project: str = "") -> dict[str, Any]:
     """
     Resolve an assembly tree into what is reused, what would be minted, and the cost in credits.
 
@@ -86,6 +86,8 @@ def estimate_tree(tree: dict[str, Any], title: str = "", deliver: list[str] | No
     body: dict[str, Any] = {"title": title, "tree": tree}
     if deliver:
         body["deliver"] = list(deliver)
+    if project:   # a named project joins the id, as SDCStudio's estimate_id_for does (remote MCP PRD 3.19)
+        body["project"] = project
     generate = bool(generate) and bool(publish)
     if not (publish and generate):
         body["publish"] = bool(publish)

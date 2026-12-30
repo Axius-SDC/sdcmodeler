@@ -22,7 +22,9 @@ def translating(fake, *, balance=10000, auto_spend=False, would_cover=False, blo
         publish = b["publish"]
         total = 500 + 200 + (200 if publish else 0)
         shortfall = max(0, total - balance)
-        bound = json.dumps({k: b.get(k) for k in ("source", "language", "project", "publish")}, sort_keys=True)
+        # As SDCStudio: the id binds the project the run resolves to, so naming the default changes nothing.
+        resolved = {**b, "project": b.get("project") or "p-default"}
+        bound = json.dumps({k: resolved.get(k) for k in ("source", "language", "project", "publish")}, sort_keys=True)
         return {
             "estimate_id": hashlib.sha256(bound.encode()).hexdigest()[:12],
             "source": {"ct_id": b["source"], "kind": "model", "type": "DM", "label": "Vitals", "lang": "en-US"},
@@ -56,6 +58,8 @@ def posts(fake, path):
 
 
 def call(name, arguments):
+    from tests.conftest import confirmed
+    arguments = confirmed(name, arguments)
     r = mcp_server._handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
     text = r["result"]["content"][0]["text"]
     return (None, text) if r["result"].get("isError") else (json.loads(text), None)
@@ -182,7 +186,7 @@ def test_a_refusal_from_the_server_names_the_successor(fake, tmp_path):
 
 def test_cli_translate_plan_spends_nothing(fake, monkeypatch, capsys):
     c = translating(fake).client()
-    monkeypatch.setattr("sdcmodeler.cli.SDCStudioClient", lambda base_url=None: c)
+    monkeypatch.setattr("sdcmodeler.cli.SDCStudioClient", lambda base_url=None, **_: c)
     assert main(["translate", SRC, "--language", "pt-BR", "--review", "--plan"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["total_credits"] == 700 and out["publish"] is False and not posts(fake, "/api/v1/dmgen/translate/")
@@ -190,14 +194,14 @@ def test_cli_translate_plan_spends_nothing(fake, monkeypatch, capsys):
 
 def test_cli_translate_yes_runs_and_exit_2_for_unpublished_drafts(fake, monkeypatch, capsys):
     c = translating(fake, job={"ct_id": "t1", "status": "failed", "result": {"translated_ct_id": "dmpt", "finalize_error": "x"}}).client()
-    monkeypatch.setattr("sdcmodeler.cli.SDCStudioClient", lambda base_url=None: c)
+    monkeypatch.setattr("sdcmodeler.cli.SDCStudioClient", lambda base_url=None, **_: c)
     assert main(["translate", SRC, "--language", "pt-BR", "--yes"]) == 2
     assert json.loads(capsys.readouterr().out)["authorized_by"] == "yes_flag"
 
 
 def test_cli_translate_without_a_key_is_refused_not_a_traceback(fake, monkeypatch, capsys):
     c = translating(fake).client(api_key="")
-    monkeypatch.setattr("sdcmodeler.cli.SDCStudioClient", lambda base_url=None: c)
+    monkeypatch.setattr("sdcmodeler.cli.SDCStudioClient", lambda base_url=None, **_: c)
     assert main(["translate", SRC, "--language", "pt-BR", "--plan"]) == 1
     assert "SDCSTUDIO_API_KEY" in capsys.readouterr().err
 
@@ -210,7 +214,7 @@ def test_a_same_language_source_answers_problems_without_an_id_and_is_refused(fa
         "error": "The source is already in en-US.", "error_type": "same_language"})
     p = translations.plan(c, SRC, "en-US")
     assert p["estimate_id"] is None and p["refusals"] == ['"The source is already in en-US."']
-    monkeypatch.setattr("sdcmodeler.cli.SDCStudioClient", lambda base_url=None: c)
+    monkeypatch.setattr("sdcmodeler.cli.SDCStudioClient", lambda base_url=None, **_: c)
     assert main(["translate", SRC, "--language", "en-US", "--yes"]) == 1
     assert "already in en-US" in capsys.readouterr().err and not posts(fake, "/api/v1/dmgen/translate/")
 

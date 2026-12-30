@@ -20,6 +20,10 @@ the client deliberately does not (SDCStudio's agent-path PRD, 3.2):
   or the key cannot pay that total (``sdcmodeler.deliver``). A key the person
   created with auto-spend in SDCStudio (read from the server, never from an
   argument) runs it without a prior estimate, within the person's settings.
+- **A large spend waits for the person.** Above a build key's approval
+  threshold SDCStudio asks the person to approve on its own page; the tool
+  gives the link, nothing is spent, and the same call made again after they
+  approve sends the approval (the client remembers it).
 - **The same for a translation.** ``estimate_translation`` never spends, even
   with auto-spend; ``translate_model`` takes the ``estimate_id`` it returned
   for the same source, language, project and review, or runs on an auto-spend key.
@@ -42,9 +46,13 @@ from typing import Any
 
 from sdcmodeler import __version__
 from sdcmodeler.client import (
+    ApprovalRefused,
+    ApprovalRequired,
     AssemblyRefused,
+    ConfigurationError,
     InsufficientCredits,
     KeyPolicyRefused,
+    LicenseRefused,
     SDCStudioClient,
     SDCStudioError,
     TranslationRefused,
@@ -54,10 +62,11 @@ from sdcmodeler.client import (
 )
 from sdcmodeler import deliver as runs
 from sdcmodeler.deliver import _problem_text
+from sdcmodeler import ontologies
 from sdcmodeler import translate as translations
 from sdcmodeler.kits import KitConflictError, write_kit
 from sdcmodeler.manifest import (  # one source with any mirror
-    SERVER_NAME, TOOLS, instructions, quote_catalog, quote_item, quote_result,
+    NO_BILLING_TOOLS, SERVER_NAME, TOOLS, instructions, no_billing_instructions, quote_catalog, quote_item, quote_result,
 )
 from sdcmodeler.pricing import DOWNLOAD_APP_CREDITS
 
@@ -73,6 +82,8 @@ _request_client: contextvars.ContextVar[SDCStudioClient | None] = contextvars.Co
 _request_key_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("sdcmodeler_key_id", default=None)
 #: True while the HTTP transport serves: then no call runs without a request's own key (the environment's is never used).
 _http_mode = False
+#: The HTTP server listens on a network address (``--expose``): it then reads no files for its callers.
+_exposed = False
 #: How long a run waits for its job before answering in_flight (shorter over HTTP, where callers time out).
 _wait_timeout = 900.0
 
@@ -133,6 +144,8 @@ _estimates = _PerKeyStore()
 _plans = _PerKeyStore()
 #: estimate_id -> the translation's plan: translate_model follows the total the person saw (per key).
 _translations = _PerKeyStore()
+#: plan_id -> True: an ontology is uploaded, replaced or attached only after its summary was given (per key).
+_ontology_plans = _PerKeyStore()
 _output_dir: Path = Path(os.environ.get("SDCMODELER_OUTPUT_DIR", ".")).resolve()
 
 
@@ -145,6 +158,7 @@ def configure(client: SDCStudioClient | None = None, output_dir: str | Path | No
     _estimates.clear()
     _plans.clear()
     _translations.clear()
+    _ontology_plans.clear()
     return _client
 
 
@@ -223,21 +237,50 @@ def _handle_get_model(args: dict) -> Any:
     return quote_catalog(base_url=get_client().base_url, result=get_client().get_model(_string(args, "ct_id", required=True)))
 
 
+#: Remote MCP PRD 3.19: a run that publishes names its project, after the person has confirmed it.
+CONFIRM_PROJECT = ("Send project: the ct_id of the project the estimate named (will_publish.project), after the person "
+                   "has confirmed it. A modeler may have several projects; the estimate lists them under projects.")
+
+
+def _confirmed_project(args: dict) -> str:
+    project = _string(args, "project").strip()
+    if not project:
+        raise ValueError("Nothing was built or charged. " + CONFIRM_PROJECT)
+    return project
+
+
+def _named_project(estimate: dict) -> str | None:
+    """The ct_id of the project an estimate says the run publishes into; None from a server that does not say."""
+    return ((estimate.get("will_publish") or {}).get("project") or {}).get("ct_id")
+
+
+def _check_project(estimate: dict, project: str) -> None:
+    """The project the estimate named must be the one the person confirmed. A deployment older than the project
+    choice (SDCStudio 4.33.0) names none, and publishes into the default project; there is nothing to compare."""
+    named = _named_project(estimate)
+    if named is not None and named != project:
+        raise ValueError("That estimate was made for another project. Estimate again with project, show the person "
+                         "the project and the cost, then build.")
+
+
 def _handle_estimate_model(args: dict) -> Any:
     tree = _object(args, "tree", required=True)
     title = _string(args, "title", required=True)
+    project = _string(args, "project").strip()
     if args.get("deliver") is not None:
         # The run's estimate is the answer: its estimate_id binds the deliverables on a server that prices them.
-        plan = runs.plan(get_client(), tree, title, _deliver_arg(args))
+        plan = runs.plan(get_client(), tree, title, _deliver_arg(args), project=project)
         _plans[(plan["estimate_id"], tuple(plan["deliver"]))] = plan
         estimate = _without_own("estimate_model", plan["estimate"])
         estimate["run"] = {k: v for k, v in plan.items() if k != "estimate"}
         return estimate
     publish = _boolean(args, "publish", True)
     generate = _boolean(args, "generate", True) and publish
-    estimate = _without_own("estimate_model", get_client().estimate(tree, title, publish=publish, generate=generate))
-    # Keyed by the settings too, so build_model follows an estimate made for the same kind of run.
-    _estimates[(estimate["estimate_id"], publish, generate)] = estimate
+    estimate = _without_own("estimate_model", get_client().estimate(tree, title, publish=publish, generate=generate,
+                                                                    project=project))
+    # Keyed by the settings too, so build_model follows an estimate made for the same kind of run; with the project
+    # as it was named, so the build re-estimates the same run (PRD 3.19).
+    _estimates[(estimate["estimate_id"], publish, generate)] = {**estimate, "_project_named": project}
     key = estimate.get("key") if estimate.get("source") == "server" else None
     if key and key.get("remaining_credits") is not None:
         estimate["key_remaining_credits"] = key["remaining_credits"]
@@ -262,10 +305,14 @@ def _handle_build_and_deliver(args: dict) -> Any:
     title = _string(args, "title", required=True)
     tree = _object(args, "tree", required=True)
     items = _deliver_arg(args)
-    # Plan now: the wallet and the key may have moved since the person saw the total, and the server
-    # says whether this key runs with auto-spend (a setting only a signed-in person can make).
-    current = runs.plan(get_client(), tree, title, items)
+    project = _confirmed_project(args)
     shown = _plans.get((estimate_id, tuple(items))) if estimate_id else None
+    # Plan now: the wallet and the key may have moved since the person saw the total, and the server
+    # says whether this key runs with auto-spend (a setting only a signed-in person can make). The plan is
+    # made as the shown one was, with the project named the same way; without one shown, with the project sent.
+    named = shown.get("project_named", "") if shown is not None else project
+    current = runs.plan(get_client(), tree, title, items, project=named)
+    _check_project(current["estimate"], project)
     if current["auto_spend"] and shown is None:
         if estimate_id and estimate_id != current["estimate_id"]:
             raise ValueError("The estimate_id does not match this title, tree and deliver; run estimate_model again.")
@@ -313,8 +360,10 @@ def _handle_build_model(args: dict) -> Any:
     tree = _object(args, "tree", required=True)
     publish = _boolean(args, "publish", True)
     generate = _boolean(args, "generate", True) and publish
-    current = get_client().estimate(tree, title, publish=publish, generate=generate)
+    project = _confirmed_project(args)
     shown = _estimates.get((estimate_id, publish, generate))
+    named = shown.get("_project_named", "") if shown is not None else ""
+    current = get_client().estimate(tree, title, publish=publish, generate=generate, project=named)
     if shown is None or current["estimate_id"] != estimate_id:
         raise ValueError(
             "build_model needs the estimate_id that estimate_model returned for this exact title and tree, "
@@ -326,6 +375,7 @@ def _handle_build_model(args: dict) -> Any:
             f"The build now costs {current['total_credits']} credits, not the {shown['total_credits']} the person saw; "
             "show them the new estimate."
         )
+    _check_project(current, project)
     if current["problems"]:
         raise ValueError("The tree has problems: " + "; ".join(_problem_text(p) for p in current["problems"]))
     remaining = runs._remaining_on_key(get_client(), current)
@@ -337,7 +387,7 @@ def _handle_build_model(args: dict) -> Any:
     result = _without_own("build_model", get_client().assemble(
         title, tree, description=_string(args, "description"), contextual=_object(args, "contextual"),
         estimate_id=estimate_id, publish=publish, generate=generate,
-        expected_total_credits=shown["total_credits"]))
+        expected_total_credits=shown["total_credits"], project=named))
     result["estimate"] = current
     result["requested"] = {"publish": publish, "generate": generate}
     if result.get("mode") == "mixed":
@@ -390,6 +440,10 @@ def _handle_estimate_translation(args: dict) -> Any:
 
 
 def _handle_translate_model(args: dict) -> Any:
+    if not _string(args, "project").strip():
+        raise ValueError("Nothing was made or charged. Send project: the ct_id of the project the estimate named, "
+                         "after the person has confirmed it. A modeler may have several projects; "
+                         "estimate_translation lists them under projects.")
     a = _translation_args(args)
     estimate_id = _string(args, "estimate_id")
     current = translations.plan(get_client(), a["source"], a["language"], project=a["project"], publish=a["publish"])
@@ -485,6 +539,55 @@ def _handle_wallet(args: dict) -> Any:
     return {"wallet": c.wallet(), "key": c.key_policy()}
 
 
+# ---------------------------------------------------------------------------------------------- ontologies
+
+def _ontology_file(args: dict) -> Path:
+    if _exposed:   # another caller's files may be in the directory, and any key could send them to its own account
+        raise ValueError("This server is open to a network, so it does not read files. Use `sdcmodeler ontology` in a "
+                         "terminal, or a server on your own machine.")
+    return _inside_output_dir(_string(args, "file", required=True), "file")
+
+
+def _confirmed(args: dict, plan: dict) -> dict:
+    """Run a plan the person has seen in this session; otherwise answer with its summary and send nothing."""
+    if _boolean(args, "confirm", False) and _ontology_plans.pop(plan["plan_id"], None):
+        return ontologies.RUN[plan["action"]](get_client(), plan)
+    _ontology_plans[plan["plan_id"]] = True
+    return {"needs_confirm": True, "summary": plan["summary"],
+            "next": "Nothing was sent. Show the person the summary; after they agree, call again with the same arguments "
+                    "and confirm true."}
+
+
+def _handle_list_ontologies(args: dict) -> Any:
+    return ontologies.listed(get_client(), _string(args, "project").strip() or None)
+
+
+def _handle_upload_ontology(args: dict) -> Any:
+    return _confirmed(args, ontologies.plan_upload(
+        get_client(), _ontology_file(args), _string(args, "namespace_abbrev", required=True).strip(),
+        _string(args, "namespace_uri", required=True).strip(), _string(args, "project").strip(), _string(args, "description")))
+
+
+def _handle_replace_ontology(args: dict) -> Any:
+    return _confirmed(args, ontologies.plan_replace(
+        get_client(), _string(args, "ct_id", required=True).strip(), _ontology_file(args)))
+
+
+def _handle_attach_ontology(args: dict) -> Any:
+    return _confirmed(args, ontologies.plan_attach(
+        get_client(), _string(args, "ct_id", required=True).strip(), _string(args, "project").strip()))
+
+
+ONTOLOGY_HANDLERS = {
+    "list_ontologies": _handle_list_ontologies,
+    "upload_ontology": _handle_upload_ontology,
+    "replace_ontology": _handle_replace_ontology,
+    "attach_ontology": _handle_attach_ontology,
+}
+_OWN_ONTOLOGY_FIELDS = {"needs_confirm", "summary", "next", "saved_copy"}
+ONTOLOGY_QUOTED: dict[str, Any] = dict.fromkeys(ONTOLOGY_HANDLERS, _OWN_ONTOLOGY_FIELDS)
+
+
 #: Tools whose results carry labels and values from estimates, builds and jobs, quoted as data (4.8.2).
 #: Each maps to the top-level fields sdcmodeler writes (True: the whole result is its own); the rest is the server's.
 QUOTED_RESULTS: dict[str, Any] = {
@@ -496,6 +599,7 @@ QUOTED_RESULTS: dict[str, Any] = {
     "job_status": set(),
     "add_supabase_kit": {"project", "models", "written", "next"},
     "wallet": set(),
+    **ONTOLOGY_QUOTED,
 }
 #: Tools that quote their own results: the catalog tools (with the catalog notice), and generate_app (the server's
 #: answer about the generation, under ``generated``); and download_package, whose result is sdcmodeler's alone (the
@@ -516,7 +620,108 @@ TOOL_HANDLERS = {
     "generate_app": _handle_generate_app,
     "add_supabase_kit": _handle_add_supabase_kit,
     "wallet": _handle_wallet,
+    **ONTOLOGY_HANDLERS,
 }
+
+
+# ---------------------------------------------------------------------------------------------- no billing
+# An SDCStudio that does not bill (SDCSTUDIO_BILLING=false): the same server, with these handlers for the tools whose
+# billed form checks money. The gate that stays is the one a publish needs: the estimate_id the person saw in this
+# session for this exact title, tree, publish and generate. The client refuses an estimate that names a price, so
+# these handlers never run against a deployment that charges.
+
+def _unbilled_handle_estimate_model(args: dict) -> Any:
+    tree = _object(args, "tree", required=True)
+    title = _string(args, "title", required=True)
+    publish = _boolean(args, "publish", True)
+    generate = _boolean(args, "generate", True) and publish
+    estimate = _without_own("estimate_model", get_client().estimate(tree, title, publish=publish, generate=generate))
+    _estimates[(estimate["estimate_id"], publish, generate)] = estimate
+    return estimate
+
+
+def _unbilled_handle_build_model(args: dict) -> Any:
+    estimate_id = _string(args, "estimate_id", required=True)
+    title = _string(args, "title", required=True)
+    tree = _object(args, "tree", required=True)
+    publish = _boolean(args, "publish", True)
+    generate = _boolean(args, "generate", True) and publish
+    shown = _estimates.get((estimate_id, publish, generate))
+    current = get_client().estimate(tree, title, publish=publish, generate=generate)
+    if shown is None or current["estimate_id"] != estimate_id:
+        raise ValueError(
+            "build_model needs the estimate_id that estimate_model returned for this exact title and tree, "
+            f"estimated with publish {str(publish).lower()} and generate {str(generate).lower()}, in this session; "
+            "run estimate_model with the same settings, show the person what will be reused and made new, then build. "
+            "Publishing cannot be undone."
+        )
+    if current["problems"]:
+        raise ValueError("The tree has problems: " + "; ".join(_problem_text(p) for p in current["problems"]))
+    result = _without_own("build_model", get_client().assemble(
+        title, tree, description=_string(args, "description"), contextual=_object(args, "contextual"),
+        estimate_id=estimate_id, publish=publish, generate=generate))
+    result["estimate"] = current
+    result["requested"] = {"publish": publish, "generate": generate}
+    if result.get("mode") == "mixed":
+        job = result.get("job_ct_id")
+        job_ref = f"job_ct_id {job}" if isinstance(job, str) and _TOKEN.fullmatch(job) else "the job_ct_id in this result"
+        result["next"] = (f"Poll job_status with {job_ref} until completed; its result then says published and "
+                          "generated and carries the model's links.")
+    return result
+
+
+def _unbilled_handle_generate_app(args: dict) -> Any:
+    ct_id = _string(args, "ct_id", required=True)
+    profile = _string(args, "profile", default="lightweight") or "lightweight"
+    c = get_client()
+    generated = c.generate_app(ct_id, profile)
+    path, _charged = c.download_app(ct_id, _output_dir, profile)
+    return {"generated": quote_result(generated, base_url=c.base_url), "path": str(path), "profile": profile}
+
+
+def _unbilled_handle_add_supabase_kit(args: dict) -> Any:
+    ct_id = _string(args, "ct_id", required=True)
+    project = _inside_output_dir(_string(args, "project_dir", default="") or ".", "project_dir")
+    if not project.is_dir():
+        raise ValueError(f"{project} is not a directory: name the project that holds (or will hold) supabase/")
+    kit = get_client().supabase_kit(ct_id)
+    written = write_kit(project, kit)
+    return {"project": str(project), "models": [quote_item(m, get_client().base_url) for m in kit.get("models") or []],
+            "written": written, "next": "supabase db push; supabase functions deploy gate"}
+
+
+def _handle_key(args: dict) -> Any:
+    return {"key": get_client().key(), "billing": "none"}
+
+
+NO_BILLING_QUOTED: dict[str, Any] = {
+    "estimate_model": set(),
+    "build_model": {"next", "requested"},
+    "job_status": set(),
+    "add_supabase_kit": {"project", "models", "written", "next"},
+    "key": {"billing"},
+    **ONTOLOGY_QUOTED,
+}
+NO_BILLING_HANDLERS = {
+    "search_components": _handle_search_components,
+    "list_models": _handle_list_models,
+    "get_model": _handle_get_model,
+    "estimate_model": _unbilled_handle_estimate_model,
+    "build_model": _unbilled_handle_build_model,
+    "job_status": _handle_job_status,
+    "download_package": _handle_download_package,
+    "generate_app": _unbilled_handle_generate_app,
+    "add_supabase_kit": _unbilled_handle_add_supabase_kit,
+    "key": _handle_key,
+    **ONTOLOGY_HANDLERS,
+}
+
+
+def _tables(client: SDCStudioClient) -> tuple[list, dict, dict]:
+    """The tool list, the handlers and the quoting for this client: billed unless it was made with billing off."""
+    if getattr(client, "billing", True) is False:
+        return NO_BILLING_TOOLS, NO_BILLING_HANDLERS, NO_BILLING_QUOTED
+    return TOOLS, TOOL_HANDLERS, QUOTED_RESULTS
 
 
 def _jsonrpc_response(id: Any, result: Any) -> dict:
@@ -556,28 +761,30 @@ def _handle_request(request: Any) -> dict | None:
         requested = params.get("protocolVersion")
         negotiated = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSION
         has_key = bool(get_client().api_key)
+        billed = getattr(get_client(), "billing", True) is not False
         return _jsonrpc_response(req_id, {
             "protocolVersion": negotiated,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-            "instructions": instructions(get_client().base_url, has_key),
+            "instructions": instructions(get_client().base_url, has_key) if billed else no_billing_instructions(has_key),
         })
     if method == "notifications/initialized":
         return None
     if method == "tools/list":
-        return _jsonrpc_response(req_id, {"tools": TOOLS})
+        return _jsonrpc_response(req_id, {"tools": _tables(get_client())[0]})
     if method == "tools/call":
         tool_name = params.get("name", "")
         tool_args = params.get("arguments") or {}
         if not isinstance(tool_name, str) or not isinstance(tool_args, dict):
             return _jsonrpc_error(req_id, -32602, "Invalid params: name must be a string and arguments an object")
-        handler = TOOL_HANDLERS.get(tool_name)
+        _tools, handlers, quoted_results = _tables(get_client())
+        handler = handlers.get(tool_name)
         if handler is None:
             return _jsonrpc_error(req_id, -32601, f"Unknown tool: {tool_name}")
         try:
             result = handler(tool_args)
-            if tool_name in QUOTED_RESULTS:
-                result = quote_result(result, QUOTED_RESULTS[tool_name], get_client().base_url)   # on a copy: what is stored stays as it was
+            if tool_name in quoted_results:
+                result = quote_result(result, quoted_results[tool_name], get_client().base_url)   # on a copy: what is stored stays as it was
             return _jsonrpc_response(req_id, {"content": [{"type": "text", "text": json.dumps(result, default=str)}]})
         except InsufficientCredits as exc:
             if exc.reason:   # a run the server could not fund: it says why; nothing was published or charged
@@ -595,8 +802,18 @@ def _handle_request(request: Any) -> dict | None:
         except TranslationRefused as exc:
             successor = f" Its successor is {token(exc.successor)}; translate that instead." if exc.successor else ""
             return _tool_error(req_id, f"Translation refused ({token(exc.error_type)}): {exc}.{successor} Nothing was created or charged.")
+        except LicenseRefused as exc:
+            return _tool_error(req_id, f"{exc} Tell the person; stop here.")
         except KeyPolicyRefused as exc:
             return _tool_error(req_id, f"The API key refused this ({token(exc.error_type)}): {exc}")
+        except ApprovalRequired as exc:
+            return _tool_error(req_id, (
+                f"Waiting for the person's approval ({exc.error_type}): {exc} Show the person that page and the cost, and "
+                "stop; never approve it yourself. Once they say they approved it, call this tool again with exactly the "
+                "same arguments: it then spends once. A job that runs with nobody to ask needs a build key with auto-spend."
+            ))
+        except ApprovalRefused as exc:
+            return _tool_error(req_id, f"Not approved ({exc.error_type}): {exc}")
         except (AssemblyRefused, SDCStudioError, KitConflictError, ValueError) as exc:
             return _tool_error(req_id, f"Tool execution error: {exc}")
         except Exception as exc:  # a defect in this server, not in the caller's input
@@ -654,7 +871,11 @@ def main(argv: list[str] | None = None) -> None:
     if not args.http:
         if args.host or args.port or args.allow_origin or args.expose or args.wait_seconds is not None:
             parser.error("--host, --port, --allow-origin, --expose and --wait-seconds need --http")
-        configure(SDCStudioClient(base_url=args.url), output_dir=args.output_dir)
+        try:
+            client = SDCStudioClient(base_url=args.url)
+        except ConfigurationError as exc:   # SDCSTUDIO_BILLING unreadable, or billing off without a URL
+            sys.exit(f"sdcmodeler mcp: {exc}")
+        configure(client, output_dir=args.output_dir)
         if sys.stdin.isatty():
             sys.stderr.write("sdcmodeler mcp: reading JSON-RPC 2.0 on stdin (Ctrl-D to stop)\n")
             sys.stderr.flush()

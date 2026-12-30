@@ -4,7 +4,10 @@ protocol eras: MCP 2026-07-28 statelessly, and the 2025-11-25 (or 2025-06-18) ``
 
 - It listens on 127.0.0.1. Listening on any other address needs ``--expose``; it then speaks plain HTTP, so put a
   TLS proxy in front of it.
-- Every request carries its caller's SDCStudio API key (``Authorization: Token sdcs_...`` or ``Bearer sdcs_...``).
+- Every request carries its caller's SDCStudio API key (``Authorization: Token sdcstudio_build_...`` or ``Bearer ...``).
+  The shape of every SDCStudio key is accepted: ``sdcstudio_build_``, ``sdcstudio_run_`` and the older ``sdcs_``
+  (4.12.0). What a key may do is SDCStudio's answer, never read from the prefix: it refuses a run key on the REST API
+  these tools call.
   The key is passed to SDCStudio for that request only; the environment's ``SDCSTUDIO_API_KEY`` is never used, and a
   build or translation follows only an estimate made with the same key.
 - A request with an ``Origin`` header is served only when that origin is listed with ``--allow-origin``; any other
@@ -22,7 +25,8 @@ the same estimate, key-limit and never-pay rules as stdio, so no rule can be ski
 server asks a client for nothing (no elicitation, no tasks): a spending tool still takes the estimate_id that was shown.
 
 Tools that write files (download_package, generate_app, add_supabase_kit, build_and_deliver) write on the machine
-running this server, inside its ``--output-dir``.
+running this server, inside its ``--output-dir``. upload_ontology and replace_ontology read their file there, and
+refuse when the server listens on a network address.
 """
 from __future__ import annotations
 
@@ -54,8 +58,8 @@ REQUEST_TIMEOUT_SECONDS = 30
 #: Clients kept, one per key; the oldest is dropped first.
 MAX_CLIENTS = 64
 MAX_BODY_BYTES = 1_048_576
-#: A named SDCStudio API key, the only kind accepted here (it carries scopes and a spending limit).
-KEY_RE = re.compile(r"sdcs_[0-9a-f]{48}")
+#: A named SDCStudio API key, the only kind accepted here: a build key, a run key, or one from before SDCStudio 4.34.0.
+KEY_RE = re.compile(r"(?:sdcstudio_build_|sdcstudio_run_|sdcs_)[0-9a-f]{48}")
 AUTH_RE = re.compile(r"(?i:token|bearer) (\S+)")
 ORIGIN_RE = re.compile(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?|https?://\[[0-9A-Fa-f:.]+\](:\d{1,5})?")
 ALLOWED_HEADERS = "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name"
@@ -312,7 +316,8 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                 return
             match = AUTH_RE.fullmatch(self.headers.get("Authorization") or "")
             if not match or not KEY_RE.fullmatch(match.group(1)):
-                self._refuse(401, "Unauthorized: send your SDCStudio API key as Authorization: Token sdcs_...",
+                self._refuse(401, "Unauthorized: send your SDCStudio API key as Authorization: Token sdcstudio_build_... "
+                                  "(an older sdcs_... key works too).",
                              {"WWW-Authenticate": 'Token realm="sdcmodeler", Bearer realm="sdcmodeler"'})
                 return
             if self.headers.get("Transfer-Encoding"):
@@ -411,8 +416,9 @@ def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *, allow_origins: 
           client_factory: Callable[[str], SDCStudioClient] | None = None) -> ThreadingHTTPServer:
     """Build the server (not yet serving). Raises ConfigError for a start it refuses."""
     settings = Settings(host, port, check_origins(allow_origins or []), expose,
-                        client_factory or (lambda key: SDCStudioClient(base_url=base_url, api_key=key)))
+                        client_factory or (lambda key: SDCStudioClient(base_url=base_url, api_key=key, billing=True)))
     mcp_server._http_mode = True
+    mcp_server._exposed = not is_loopback(host)
     mcp_server._wait_timeout = float(wait_seconds)
     server_class = _Server
     if ":" in host.strip("[]"):

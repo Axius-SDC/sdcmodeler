@@ -18,7 +18,7 @@ def test_no_command_prints_help(capsys):
 
 def _cli_on(fake, monkeypatch):
     from sdcmodeler import cli
-    monkeypatch.setattr(cli, "SDCStudioClient", lambda base_url=None: fake.client())
+    monkeypatch.setattr(cli, "SDCStudioClient", lambda base_url=None, approval_id=None: fake.client(approval_id=approval_id))
 
 
 def test_build_draft_prints_the_bench_link(tmp_path, capsys, monkeypatch, fake):

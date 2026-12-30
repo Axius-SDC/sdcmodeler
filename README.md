@@ -7,6 +7,17 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 
+## Which one do I need?
+
+Two open-source tools build data models in SDCStudio. Choose by what you are starting from:
+
+| You are starting from | Use | What it does |
+|---|---|---|
+| **Data you already have**: a database, CSV or JSON files, a data dictionary | **[SDC Agents](https://github.com/SemanticDataCharter/SDC_Agents)** | Reads the structure of your data, suggests published components that match each column, and builds the model from them |
+| **Something you are building**: an app, or a new feature in one | **sdcmodeler** (this project) | Searches the catalog for components to reuse, shows you the cost, builds the model, and delivers its package, an application or a Supabase kit |
+
+Both work with any MCP client, such as Claude or Cursor, and both build from the same catalog of published components. You can use them together: model your existing data with SDC Agents, then use sdcmodeler to generate an application from that model.
+
 ## Why
 
 An agent that builds a feature decides a data model at that moment. With sdcmodeler the data is modeled in SDC by default: the agent searches the catalog first, reuses published components wherever one fits, mints only what is new, publishes the model, and takes the package. The result is interoperable because it is composed from shared, published components, and verifiable because every record validates against a published schema.
@@ -19,11 +30,21 @@ The name follows the role pattern of the other Semantic Data Charter servers: sd
 pip install sdcmodeler
 ```
 
-The catalog and estimates need no account. Building needs an SDCStudio API key, created in Settings, API Keys, with the scopes and spending limit the holder should have:
+The catalog and estimates need no account. Building needs an SDCStudio API key, created in Settings, API Keys. Make a **build key** and give it the limits the holder should have:
 
 ```bash
-export SDCSTUDIO_API_KEY=sdcs_...
+export SDCSTUDIO_API_KEY=sdcstudio_build_...
 ```
+
+The key says its type:
+
+| Key | With sdcmodeler |
+|---|---|
+| `sdcstudio_build_...` | Works. A build key does everything within its limits; a charge above its approval threshold waits for the person (see [When a spend waits for approval](#when-a-spend-waits-for-approval)) |
+| `sdcstudio_run_...` | Refused by SDCStudio. A run key settles and validates records for a deployed app, at SDCStudio's `/mcp` and on its run-time API, and the REST API sdcmodeler calls does not accept it |
+| `sdcs_...` (made before SDCStudio 4.34.0) | Works as before, if it was made for your own tools and scripts |
+
+sdcmodeler does not settle or validate records. An app that only does that should call SDCStudio's run-time API (`/api/v1/runtime/`) with a run key, not `/api/v1/vsl/settle`, which refuses one.
 
 ## The three layers
 
@@ -48,7 +69,7 @@ result = c.assemble("Vitals", tree, estimate_id=estimate["estimate_id"])   # 500
 
 Every leaf existing: the server assembles, publishes and generates the package in one call (`result["mode"] == "reuse"`; `published` and `generated` say so). Some leaves new: the pipeline runs and `result["job_ct_id"]` is polled with `c.job_status(...)`, or `c.wait_for_job(...)`, until `completed`, when the job has published and generated as asked and its result carries the model's links. `publish=False` leaves a draft for a person to review. The server refuses a build whose tree changed since the estimate.
 
-A 402 is `InsufficientCredits` with the numbers in credits. A 403 from the key's policy (no `spend` scope, or past its limit) is `KeyPolicyRefused`. The client never funds a wallet; a person does that at the wallet page.
+A 402 is `InsufficientCredits` with the numbers in credits. A 403 from the key's policy (past its limit, or an older key without the `spend` scope) is `KeyPolicyRefused`. A charge that waits for the person is `ApprovalRequired`. The client never funds a wallet; a person does that at the wallet page.
 
 ### The CLI
 
@@ -78,7 +99,7 @@ sdcmodeler mcp
 A JSON-RPC 2.0 stdio server, no SDK, the way sdcvalidator and sdcgovernance are built. A client configuration needs only:
 
 ```json
-{"command": "uvx", "args": ["sdcmodeler", "mcp"], "env": {"SDCSTUDIO_API_KEY": "sdcs_..."}}
+{"command": "uvx", "args": ["sdcmodeler", "mcp"], "env": {"SDCSTUDIO_API_KEY": "sdcstudio_build_..."}}
 ```
 
 | Tool | Does | Spends |
@@ -95,6 +116,8 @@ A JSON-RPC 2.0 stdio server, no SDK, the way sdcvalidator and sdcgovernance are 
 | `estimate_translation` | what translating a published model or component into another language would reuse, copy and cost, and which enumeration values have no definition IRI; returns `estimate_id`; never spends, even with auto-spend | no |
 | `translate_model` | translate and publish (or `review: true` for drafts); needs the `estimate_id` the person saw, or an auto-spend key | yes |
 | `wallet` | balance in credits and the key's policy | no |
+| `list_ontologies` | the ontologies the person holds, or those attached to a project | no |
+| `upload_ontology`, `replace_ontology`, `attach_ontology` | a private ontology for a project's components to link to; each answers with a summary first and needs `confirm` after the person has agreed; files are read only inside `--output-dir` | no |
 
 **The policy lives in the server.** No spend without an estimate shown: `build_model` takes the `estimate_id` that `estimate_model` returned for the same title and tree in this process. Stop at the key's limit: a build whose estimate exceeds what the key may still spend is refused before the server is asked. Never pay: a 402 is reported with the wallet page's address and the tool stops. One approval per run: `build_and_deliver` follows the run's total the person saw, which covers the application or kit charge, so it needs no `confirm_charge`. No tool takes a URL, a key or a payment method as an argument; over stdio the key is the environment the server starts with, and over HTTP it is the caller's request header.
 
@@ -109,13 +132,13 @@ sdcmodeler mcp --http                      # http://127.0.0.1:8765/mcp
 It is locked down by default:
 
 - It listens on 127.0.0.1 only. Any other address needs `--host` and `--expose` together; the server then speaks plain HTTP, so put a TLS proxy in front of it. A proxy on the same machine that keeps the server on 127.0.0.1 must send `Host: 127.0.0.1:<port>` (or `localhost`), since any other `Host` is refused there.
-- Every request carries its caller's SDCStudio API key, `Authorization: Token sdcs_...` (or `Bearer sdcs_...`); a request without one gets 401. The key is passed to SDCStudio for that request only. `SDCSTUDIO_API_KEY` is ignored, and a build or translation follows only an estimate made with the same key.
+- Every request carries its caller's SDCStudio API key, `Authorization: Token sdcstudio_build_...` (or `Bearer sdcstudio_build_...`; an older `sdcs_...` key works too); a request without one gets 401. The server accepts the shape of a run key as well, but SDCStudio refuses it on the REST API these tools call. The key is passed to SDCStudio for that request only. `SDCSTUDIO_API_KEY` is ignored, and a build or translation follows only an estimate made with the same key.
 - A request with an `Origin` header is refused with 403 unless that origin is listed with `--allow-origin https://app.example.com` (repeatable; exact origins only, never `*`). CORS headers go only to a listed origin. On 127.0.0.1 the `Host` header must name the loopback address too.
 - Each request gets one JSON answer; there is no event stream (`GET` and `DELETE` get 405) and no session id. A run waits up to 15 seconds for its job (`--wait-seconds`) and then answers `in_flight` with the job to poll.
 
 It serves both MCP protocol eras on the same endpoint, chosen per request. A request with `io.modelcontextprotocol/protocolVersion` in its `_meta` is served statelessly by MCP 2026-07-28: `server/discover`, `tools/list` (with `ttlMs` and `cacheScope`) and `tools/call`, each result with `resultType` and the server's `serverInfo` in `_meta`. Its `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers must match the body (otherwise 400, `HeaderMismatch`, -32020; a Base64-encoded `Mcp-Name` is decoded first), an unsupported version gets 400 with -32022 and the supported list, a request without `io.modelcontextprotocol/clientCapabilities` gets 400 with -32602, and an unknown method gets 404 with -32601. Any other request is a 2025-11-25 (or 2025-06-18) request with the `initialize` handshake, as before. Both eras call the same tools under the same rules, so the era changes nothing about what a key may spend. The server asks the client for nothing in either era: no elicitation and no tasks. A tool that spends still takes the `estimate_id` that was shown, and a long run still answers with its job to poll. The stdio server is unchanged.
 
-Tools that write files write on the machine running the server, inside its `--output-dir`.
+Tools that write files write on the machine running the server, inside its `--output-dir`. `upload_ontology` and `replace_ontology` read their file there too, so they refuse when the server listens on a network address: any caller's key could otherwise send another person's file to its own account. If you put a proxy in front of a server on 127.0.0.1, keep no ontologies in that directory that its callers should not have.
 
 **One manifest.** The tool list and the server instructions live in `sdcmodeler.manifest`, the single source for this server and any server that mirrors its tools. `sdcmodeler manifest` prints them with their SHA-256 (`--hash` prints only the hash); each release publishes both on its GitHub release, so a host that pins tools can see when they change.
 
@@ -130,22 +153,22 @@ Tools that write files write on the machine running the server, inside its `--ou
 The account holder does this in SDCStudio at [sdcstudio.axius-sdc.com](https://sdcstudio.axius-sdc.com); each developer then installs the package and exports their key.
 
 1. Fund the wallet. Building is paid in credits, 1,000 to the dollar. sdcmodeler never adds funds; a person does that at the wallet page.
-2. Create one API key per developer or agent in Settings, API Keys. Without the `spend` scope a key can search, estimate, read models and download packages. With it, the key's spending limit caps what that holder may spend.
-3. Check a key at any time with `sdcmodeler wallet`: the balance and that key's policy.
+2. Create one build key per developer or agent in Settings, API Keys. Its spending limit and daily limit cap what that holder may spend, and a charge above its approval threshold waits for you. With a spending limit of 0 a key can search, estimate, read models and download packages.
+3. Check a key at any time with `sdcmodeler wallet`: the balance and that key's type and policy.
 
 On an SDCStudio deployment with the build-and-deliver release, three more settings decide how far an agent goes without asking. A signed-in person makes all three; a key can spend within them and can never change them:
 
-- **Auto-spend on the key.** The agent runs `build_and_deliver` without a person approving each estimate. A spending limit stays optional: with none, the agent spends in the wallet's reload amounts, under the monthly maximum below.
+- **Auto-spend on the key.** The agent runs `build_and_deliver` without a person approving each estimate, and no charge waits on the approval page. A spending limit stays optional: with none, the agent spends in the wallet's reload amounts, under the monthly maximum below.
 - **Auto-reload on the wallet, confirmed.** When a run needs more than the balance, SDCStudio tops the wallet up from the saved card, in the configured amount, before anything is published. A key may trigger a reload only after the person has confirmed auto-reload, and the person gets one email per reload a key triggers.
 - **A monthly auto-reload maximum.** The most auto-reload adds in a calendar month. A wallet's first funding sets it to four times that amount, and sets the reload amount to the amount itself ($10 funded: $10 reloads, at most $40 a month).
 
 | Key | Auto-reload | A run |
 |---|---|---|
-| no `spend` | any | searches, estimates, reads models, downloads packages; no charge |
-| `spend` | off | the person approves each estimate; a short balance stops it before anything is published |
-| `spend` | confirmed | the person approves each estimate; a short balance is topped up first |
-| `spend` + auto-spend | off | no per-run approval; a short balance stops it before anything is published |
-| `spend` + auto-spend | confirmed | no per-run approval; a short balance is topped up first, within the monthly maximum |
+| build key, spending limit 0 | any | searches, estimates, reads models, downloads packages; no charge |
+| build key | off | the person approves each estimate; a short balance stops it before anything is published |
+| build key | confirmed | the person approves each estimate; a short balance is topped up first |
+| build key + auto-spend | off | no per-run approval; a short balance stops it before anything is published |
+| build key + auto-spend | confirmed | no per-run approval; a short balance is topped up first, within the monthly maximum |
 
 Organization wallets never auto-reload; the organization's admin sets each member's limit.
 
@@ -185,6 +208,28 @@ sdcmodeler package <ct_id> --dir ./packages
 ```
 
 Builds land in the Modeler's default project, created on first use if there is none.
+
+### Your own terms
+
+SDCStudio links new components to the terms of standard ontologies. To have it consider your own terms too, upload your ontology to the project first: a build links each new component as it makes it, and a published component keeps the links it has.
+
+```bash
+sdcmodeler ontology upload terms.ttl --abbrev clinic --namespace https://yourdomain/terms# --project PROJECT_ID
+```
+
+It says what will be sent and who will be able to read it, and asks. Leave out `--project` to see your projects. The ontology is private: it is shared with the project's team, not with other users. Making one public is done in SDCStudio.
+
+| Command | Does |
+|---|---|
+| `ontology upload FILE` | stores a Turtle (`.ttl`) or N-Triples (`.nt`) file, at most 10 MB, and attaches it to the project |
+| `ontology list` | the ontologies you hold with their ids, or with `--project` those attached to a project |
+| `ontology replace ID FILE` | gives it a new file in every project that uses it |
+| `ontology attach ID --project PROJECT_ID` | lets another project use it |
+
+- **Replacing keeps a copy.** SDCStudio does not keep the present file, so it is saved beside the new one first, with the time in its name. Replace again with that copy to go back. SDCStudio does not say which terms a new file no longer has.
+- **A wrong file stays on your machine.** That includes [OntoDraft](https://github.com/SemanticDataCharter/OntoDraft)'s private column map, also when it was renamed.
+- **In scripts**, `--yes` approves without the prompt and `--plan` only says what would happen. The exit code is 2 when SDCStudio stored the file and could not load it; choose Reprocess on the ontology's page.
+- All of it is free, and needs a key that can build.
 
 ### In one run
 
@@ -230,16 +275,69 @@ Reuse is free, so the cheapest model is the one built most from published compon
 
 Publishing locks a model permanently; that is what lets every Governed Data Record keep validating against the schema it was made for. A team with a data steward builds drafts (`--draft`, `publish: false` in `build_model`, or `publish=False` in the client), priced without the publication charges (`estimate --draft`, `publish: false` in `estimate_model`), the steward reviews and publishes in SDCStudio, and the developer then takes the package, application or kit as usual. A draft build returns `bench_url`, the page that opens the draft on the Bench in SDCStudio. The draft lands in the key owner's current project, so for the team to see it, the key owner sets their current project in SDCStudio to the team's project before building.
 
+### When a spend waits for approval
+
+From SDCStudio 4.34.0, a charge above a build key's approval threshold (5,000 credits unless you change it) waits for the person, unless the key has auto-spend. SDCStudio answers with the address of its approval page and spends nothing. The person opens it signed in and approves, and the same request is then sent again with that approval, which spends once. An approval covers that exact request, with that key, at that cost, for an hour.
+
+- **With a coding agent:** the tool returns the link. Approve it, tell the agent, and it calls the same tool again with the same arguments.
+- **At the terminal:** `build`, `ship`, `translate`, `app` and `kit` print the link and wait; press Enter once you have approved. Without a terminal, or with `--yes`, the command stops and prints an id: run the same command again with `--approval <id>`.
+- **In Python:** catch `ApprovalRequired`, show its `approval_url`, and make the same call again on the same client once the person has approved. In another process, pass `SDCStudioClient(approval_id=...)`.
+
+```python
+from sdcmodeler import ApprovalRequired
+
+try:
+    result = c.assemble("Vitals", tree, estimate_id=estimate["estimate_id"])
+except ApprovalRequired as waiting:
+    input(f"Approve at {waiting.approval_url}, then press Enter: ")
+    result = c.assemble("Vitals", tree, estimate_id=estimate["estimate_id"])
+```
+
+A job that runs with nobody to ask needs a build key with auto-spend.
+
 ### When a call is refused
 
 | You see | It means | Do this |
 |---|---|---|
 | 402, `InsufficientCredits` | The wallet cannot cover the build; cost and balance are reported in credits. A run also says why (`reason`): `auto_reload_off`, `no_card`, `auto_reload_unconfirmed`, `ceiling`, `declined`, `reload_failed`, `organization_wallet`, `insufficient_funds`. Nothing was published or charged | Add funds at the wallet page, or fix what the reason names (turn on or confirm auto-reload, save or update the card, raise the monthly maximum, ask the organization admin), then run again |
-| 403, `KeyPolicyRefused` | The key lacks a scope the call needs, or is past its spending limit | Ask the account holder to adjust the key |
+| 403, `KeyPolicyRefused` | The key is past its spending limit, or is an older key without a scope the call needs | Ask the account holder to adjust the key |
+| 403, `ApprovalRequired` | `approval_required`: the charge is above the key's approval threshold. `approval_pending`: the person has not approved it yet. Nothing was spent | Open the approval page it names, approve, and send the same request again |
+| 403, `ApprovalRefused` | `approval_denied`: the person declined. `approval_expired`: it is more than an hour old. `approval_mismatch`: the request, key or cost is not the one approved. `approval_used`: it already paid for one request. This request spent nothing | Expired or mismatched: send the request again without the approval to ask anew. Used: check whether the earlier request went through first |
+| 403, "This is a run key" | A run key settles and validates only | Use a build key |
 | 409, stale estimate (`AssemblyRefused`) | The tree changed after the estimate | Estimate again and build with the new id |
 | 409, retired component (`AssemblyRefused`) | The tree reuses a retired component | Search for its replacement and update the tree |
 | 409, `TranslationRefused` | `stale_estimate` (the source, language, project or review changed), `retired` (with the `successor` to translate instead), or `same_language`. Nothing was created | Estimate again, translate the successor, or pick another language |
 | Problems in the estimate | A component needs a `ct_id`, or a `label` and `data_type`; a cluster needs a label | Fix the tree; nothing was built |
+
+## An SDCStudio that does not bill
+
+An SDCStudio deployment that charges nothing, such as one running inside an organization's own network, answers its
+estimates with `billing: "none"`. Point sdcmodeler at it with billing off:
+
+```bash
+export SDCSTUDIO_URL=https://sdcstudio.example.internal   # required with billing off: there is no default
+export SDCSTUDIO_BILLING=false
+export SDCSTUDIO_API_KEY=sdcs_...                        # a key made in that SDCStudio
+export SDCSTUDIO_CA_BUNDLE=/etc/ssl/certs/internal-ca.pem # when it uses its own certificate authority
+sdcmodeler key                                           # this key's scopes, expiry and status
+sdcmodeler mcp
+```
+
+With billing off:
+
+- `SDCSTUDIO_URL` is required. The key is never sent to the public service by default.
+- Estimates carry counts, the share reused and the `estimate_id`, never a price. An estimate that names a price is
+  refused, so a wrong setting never turns the money checks off against a deployment that charges.
+- The MCP server serves `search_components`, `list_models`, `get_model`, `estimate_model`, `build_model`,
+  `job_status`, `download_package`, `generate_app`, `add_supabase_kit`, `key` and the four ontology tools. `build_model` still needs the
+  `estimate_id` the person saw in this session, since publishing cannot be undone; there is no `confirm_charge`.
+- Deliverables in one run (`build_and_deliver`, `ship`), translation and a project choice are not offered: such a
+  deployment builds into the key owner's default project.
+- A 403 with `error_type` `license_expired` or `license_invalid` is `LicenseRefused`: the deployment's license
+  stopped the request.
+
+`SDCSTUDIO_BILLING` takes `true` or `false` (also `1`/`0`, `yes`/`no`); anything else is refused. Unset, sdcmodeler
+behaves as it always has. The HTTP server (`--http`) always bills. `SDCSTUDIO_CA_BUNDLE` works with billing on too.
 
 ## What is not here
 

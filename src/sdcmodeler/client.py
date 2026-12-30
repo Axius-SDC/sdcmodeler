@@ -1,20 +1,37 @@
 """
 A framework-free client for the SDCStudio API.
 
-httpx and nothing else. Authentication is ``Authorization: Token sdcs_...``
-(an API key from Settings, API Keys), read from ``SDCSTUDIO_API_KEY`` when not
-given. The public catalog needs no key. Every money-spending call goes through
+httpx and nothing else. Authentication is ``Authorization: Token
+sdcstudio_build_...`` (a build key from Settings, API Keys; an older ``sdcs_``
+key works too), read from ``SDCSTUDIO_API_KEY`` when not given. The public
+catalog needs no key. Every money-spending call goes through
 the server's wallet and key policy, which the client reports faithfully: a 402
 is ``InsufficientCredits`` with the numbers in credits, a 403 with
 ``error_type`` ``key_scope`` or ``key_spend_limit`` is ``KeyPolicyRefused``, a
 409 on assembly (a retired component) is ``AssemblyRefused``. The client never
 funds a wallet: that is a person's act at the wallet page.
+
+A charge above a build key's approval threshold waits for the person (SDCStudio
+4.34.0): it is ``ApprovalRequired``, with the page to approve it on, and nothing
+was spent. Once they approve, the same call sends the approval and spends once.
+
+An SDCStudio that does not bill (``SDCSTUDIO_BILLING=false``, or ``billing=False``):
+``SDCSTUDIO_URL`` is then required, with no default, so the key never leaves for
+another service; estimates carry counts and never a price, and an estimate that
+names a price is refused rather than trusted; ``key()`` replaces ``wallet()``.
+``SDCSTUDIO_CA_BUNDLE`` verifies a deployment's own certificates, billing or not.
+A 403 whose ``error_type`` is ``license_expired`` or ``license_invalid`` is
+``LicenseRefused``: the deployment's license refused the request.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import threading
+from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +40,8 @@ import httpx
 from sdcmodeler import pricing
 
 DEFAULT_BASE_URL = "https://sdcstudio.axius-sdc.com"
-KEY_PREFIX_SHOWN = 12   # "sdcs_" and the first seven hex characters, as the key list shows them
+#: The request header that carries an approval back to SDCStudio (fixed here, never taken from an answer).
+APPROVAL_HEADER = "SDC-Approval"
 
 
 def quoted(value: Any, limit: int = 300) -> str:
@@ -115,6 +133,26 @@ class SDCStudioError(Exception):
         super().__init__(message or f"SDCStudio answered {status}: {server_text(body)}")
 
 
+class ConfigurationError(ValueError):
+    """The client's settings contradict each other or name no deployment."""
+
+
+#: ``SDCSTUDIO_BILLING``: unset or one of these means the deployment bills; ``false`` (or ``0``, ``no``) means it
+#: does not. Anything else is refused, so a typo never turns the money checks off.
+BILLING_ON = frozenset({"", "true", "1", "yes"})
+BILLING_OFF = frozenset({"false", "0", "no"})
+
+
+def billing_setting(value: str | None) -> bool:
+    """The value of ``SDCSTUDIO_BILLING`` as a bool; ``ConfigurationError`` for anything not recognised."""
+    text = (value or "").strip().lower()
+    if text in BILLING_ON:
+        return True
+    if text in BILLING_OFF:
+        return False
+    raise ConfigurationError(f"SDCSTUDIO_BILLING must be true or false, not {quoted(value, 40)}.")
+
+
 class InsufficientCredits(SDCStudioError):
     """
     402: the wallet cannot pay. ``estimated_cost_credits`` and ``balance_credits`` are what to tell the person.
@@ -144,6 +182,61 @@ class KeyPolicyRefused(SDCStudioError):
         super().__init__(status, body, _server_said(b, "The API key may not make this call."))
 
 
+#: 403 answers about an approval: the first two wait for the person, the others end that approval.
+APPROVAL_WAITING = frozenset({"approval_required", "approval_pending"})
+APPROVAL_ENDED = {
+    "approval_denied": "The person declined this spend in SDCStudio. Nothing was spent. Do not ask again unless they say so.",
+    "approval_used": ("That approval was used already; each one spends once. An earlier send of this request may have "
+                      "gone through: check the jobs, the model or the wallet before sending it again. This one spent nothing."),
+    "approval_mismatch": ("The approval is not for this request with this key at this cost. Nothing was spent. "
+                          "Sending the request without it asks the person for a new approval."),
+    "approval_expired": ("The approval has expired. Nothing was spent. Sending the request without it asks the person "
+                         "for a new approval."),
+}
+
+
+class ApprovalRequired(SDCStudioError):
+    """
+    403 ``approval_required`` (the charge is above what the build key may spend without approval) or
+    ``approval_pending`` (asked, not approved yet); SDCStudio 4.34.0. Nothing was spent.
+
+    ``approval_url`` is the page where the person, signed in, approves; ``approval_id`` the approval;
+    ``estimated_cost_credits`` the cost (None while pending). Make the same call again on the same client once they
+    have approved: it sends the approval by itself. In another process, pass ``approval_id`` to ``SDCStudioClient``.
+    """
+
+    def __init__(self, status: int, body: Any, base_url: str = ""):
+        b = body if isinstance(body, dict) else {}
+        self.error_type = b.get("error_type", "")
+        self.approval_url = b.get("approval_url")
+        self.approval_id = b.get("approval_id")
+        self.estimated_cost_credits = b.get("estimated_cost_credits")
+        cost = self.estimated_cost_credits
+        if self.error_type == "approval_pending":
+            what = "The person has not approved this spend yet."
+        else:
+            what = ((f"This costs {cost} credits, more" if type(cost) is int else "This costs more")
+                    + " than this key may spend without the person's approval.")
+        url = self.approval_url
+        if isinstance(url, str) and url.startswith(base_url + "/") and relative_route(url[len(base_url):]):
+            where = f"The person approves it at {url} (signed in to SDCStudio)."
+        elif url:   # never offered as a link: sdcmodeler is not talking to that host
+            where = (f"SDCStudio gave the approval page as {quoted(url)}, which is not on {base_url}; the person checks "
+                     "that address before signing in there.")
+        else:
+            where = "The person approves it signed in to SDCStudio."
+        super().__init__(status, body, f"{what} Nothing was spent. {where}")
+
+
+class ApprovalRefused(SDCStudioError):
+    """403: the approval sent with the request cannot pay for it. ``error_type`` is ``approval_denied``,
+    ``approval_used``, ``approval_mismatch`` or ``approval_expired``. The client forgets that approval."""
+
+    def __init__(self, status: int, body: Any):
+        self.error_type = body["error_type"]
+        super().__init__(status, body, APPROVAL_ENDED[self.error_type])
+
+
 class AssemblyRefused(SDCStudioError):
     """409 on assembly: a retired component in the tree; the message names it."""
 
@@ -163,6 +256,45 @@ class TranslationRefused(SDCStudioError):
         super().__init__(status, body, _server_said(b, "Translation refused."))
 
 
+class LicenseRefused(SDCStudioError):
+    """The deployment's license refused the request (403, ``error_type`` ``license_expired`` or ``license_invalid``).
+    Its administrator renews or replaces the license; nothing a client sends changes it."""
+
+    ERROR_TYPES = ("license_expired", "license_invalid")
+
+    def __init__(self, status: int, body: Any):
+        self.error_type = body.get("error_type") if isinstance(body, dict) else None
+        super().__init__(status, body, (
+            f"The deployment's license stopped this request ({token(self.error_type)}): "
+            f"{_server_said(body, 'refused')} The deployment's administrator renews or replaces the license."
+        ))
+
+
+def unbilled_local_estimate(tree: dict[str, Any], title: str = "") -> dict[str, Any]:
+    """The local estimate with every price taken out, for a deployment that does not bill and a call without a key:
+    what would be reused and minted, the problems, the counts, the share reused and the estimate_id (of the title and
+    the tree, as such a deployment computes it)."""
+    est = pricing.estimate_tree(tree, title)
+    mint, reuse = est.get("mint", []), est.get("reuse", [])
+    mint_clusters = sum(1 for m in mint if isinstance(m, dict) and m.get("data_type") == "Cluster")
+    reused_leaves = sum(1 for r in reuse if not (isinstance(r, dict) and (r.get("cluster") or r.get("type") == "Cluster")))
+    new_leaves = len(mint) - mint_clusters
+    total = reused_leaves + new_leaves
+    return {
+        "estimate_id": est["estimate_id"],
+        "title": title,
+        "mode": est.get("mode") or ("mixed" if new_leaves else "reuse"),
+        "reuse": reuse,
+        "mint": mint,
+        "problems": est.get("problems", []),
+        "counts": {"reused": len(reuse), "mint_components": new_leaves, "mint_clusters": mint_clusters},
+        "reuse_share": round(reused_leaves / total, 3) if total else None,
+        "billing": "none",
+        "key": None,
+        "source": "local",
+    }
+
+
 def _short(body: Any, n: int = 200) -> str:
     text = body if isinstance(body, str) else json.dumps(body, default=str)
     return text[:n]
@@ -176,7 +308,18 @@ def _body(resp: httpx.Response) -> Any:
 
 
 class SDCStudioClient:
-    """One SDCStudio, one key (or none), one httpx client."""
+    """
+    One SDCStudio, one key (or none), one httpx client.
+
+    ``approval_id``: an approval the person gave to a request another process made (``ApprovalRequired.approval_id``);
+    it is sent with this client's requests, and SDCStudio spends it only on the exact request it was asked for. Make a
+    client for that one request: another charge above the threshold is answered ``approval_mismatch`` once.
+    ``on_approval`` (an attribute, unset by default): called with the ``ApprovalRequired`` when a request waits for the
+    person; return True once they have approved to send the same request again, anything else to raise.
+    """
+
+    #: Approvals remembered, one per waiting request; the oldest is dropped first.
+    MAX_APPROVALS = 200
 
     def __init__(
         self,
@@ -185,16 +328,38 @@ class SDCStudioClient:
         *,
         http: httpx.Client | None = None,
         timeout: float = 120.0,
+        approval_id: str | None = None,
+        billing: bool | None = None,
+        ca_bundle: str | None = None,
     ):
-        self.base_url = (base_url or os.environ.get("SDCSTUDIO_URL") or DEFAULT_BASE_URL).rstrip("/")
+        if approval_id is not None and not (isinstance(approval_id, str) and _TOKEN.fullmatch(approval_id)):
+            raise ValueError(f"`approval_id` is not an SDCStudio approval id: {quoted(approval_id, 80)}")
+        #: False for a deployment that does not bill (``SDCSTUDIO_BILLING=false``): no prices, no wallet.
+        self.billing = billing_setting(os.environ.get("SDCSTUDIO_BILLING")) if billing is None else bool(billing)
+        url = base_url or os.environ.get("SDCSTUDIO_URL")
+        if not url and not self.billing:
+            raise ConfigurationError(
+                "Set SDCSTUDIO_URL to the deployment's address (for example https://sdcstudio.example.internal). "
+                "With billing off there is no default: the key is never sent to another service."
+            )
+        self.base_url = (url or DEFAULT_BASE_URL).rstrip("/")
         self.api_key = api_key if api_key is not None else os.environ.get("SDCSTUDIO_API_KEY")
         headers = {"Accept": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Token {self.api_key}"
-        self._http = http or httpx.Client(base_url=self.base_url, headers=headers, timeout=timeout)
+        bundle = ca_bundle or os.environ.get("SDCSTUDIO_CA_BUNDLE")
+        verify: Any = True
+        if bundle:   # the deployment's own certificate authority
+            import ssl
+            verify = ssl.create_default_context(cafile=bundle)
+        self._http = http or httpx.Client(base_url=self.base_url, headers=headers, timeout=timeout, verify=verify)
         if http is not None and self.api_key and "Authorization" not in http.headers:
             http.headers["Authorization"] = f"Token {self.api_key}"
         self._default_project_checked = False
+        self.on_approval: Callable[[ApprovalRequired], bool] | None = None
+        self._approval_id = approval_id
+        self._approvals: OrderedDict[str, str] = OrderedDict()   # request -> the approval asked for it
+        self._approvals_lock = threading.Lock()                  # over HTTP one client serves several threads
 
     def close(self) -> None:
         self._http.close()
@@ -205,25 +370,75 @@ class SDCStudioClient:
         if resp.is_success:
             return
         body = _body(resp)
+        if resp.status_code == 403 and isinstance(body, dict) and body.get("error_type") in LicenseRefused.ERROR_TYPES:
+            raise LicenseRefused(resp.status_code, body)
         if resp.status_code == 402:
             raise InsufficientCredits(resp.status_code, body)
         if resp.status_code == 403 and isinstance(body, dict) and body.get("error_type") in ("key_scope", "key_spend_limit"):
             raise KeyPolicyRefused(resp.status_code, body)
+        error_type = self._approval_answer(resp)
+        if error_type in APPROVAL_WAITING:
+            raise ApprovalRequired(resp.status_code, body, self.base_url)
+        if error_type:
+            raise ApprovalRefused(resp.status_code, body)
         raise SDCStudioError(resp.status_code, body)
 
+    @staticmethod
+    def _approval_answer(resp: httpx.Response) -> str | None:
+        """The ``error_type`` of a 403 about an approval, else None."""
+        body = _body(resp) if resp.status_code == 403 else None
+        error_type = body.get("error_type") if isinstance(body, dict) else None
+        known = isinstance(error_type, str) and (error_type in APPROVAL_WAITING or error_type in APPROVAL_ENDED)
+        return error_type if known else None
+
+    def _request(self, method: str, path: str, *, json_body: Any = None, params: dict[str, Any] | None = None) -> httpx.Response:
+        """
+        Every call to SDCStudio. A request that waits for the person's approval is remembered by what SDCStudio binds
+        the approval to (method, path and body), so the same request sent again carries ``SDC-Approval``. The approval is
+        forgotten once the request succeeds or SDCStudio says it is over; it is kept through any other failure, so a
+        request whose answer was lost cannot be paid for twice.
+        """
+        request = hashlib.sha256(json.dumps([method, path, json_body], sort_keys=True, separators=(",", ":"),
+                                            default=str).encode()).hexdigest()
+        while True:
+            with self._approvals_lock:
+                approval_id = self._approvals.get(request) or self._approval_id
+            resp = self._http.request(method, path, json=json_body, params=params,
+                                      headers={APPROVAL_HEADER: approval_id} if approval_id else None)
+            answer = self._approval_answer(resp)
+            if answer in APPROVAL_WAITING:
+                self._remember_approval(request, _body(resp).get("approval_id"))
+                if self.on_approval and self.on_approval(ApprovalRequired(403, _body(resp), self.base_url)) is True:
+                    continue
+            elif answer or resp.is_success:
+                with self._approvals_lock:
+                    self._approvals.pop(request, None)
+                    if answer and approval_id == self._approval_id:
+                        self._approval_id = None
+            return resp
+
+    def _remember_approval(self, request: str, approval_id: Any) -> None:
+        if not isinstance(approval_id, str) or not _TOKEN.fullmatch(approval_id):
+            return
+        with self._approvals_lock:
+            self._approvals[request] = approval_id
+            self._approvals.move_to_end(request)
+            while len(self._approvals) > self.MAX_APPROVALS:
+                self._approvals.popitem(last=False)
+
     def _get(self, path: str, **params: Any) -> Any:
-        resp = self._http.get(path, params={k: v for k, v in params.items() if v not in (None, "")})
+        resp = self._request("GET", path, params={k: v for k, v in params.items() if v not in (None, "")})
         self._raise(resp)
         return _body(resp)
 
     def _post(self, path: str, payload: dict | None = None) -> Any:
-        resp = self._http.post(path, json=payload or {})
+        resp = self._request("POST", path, json_body=payload or {})
         self._raise(resp)
         return _body(resp)
 
     def _fetch_bytes(self, path: str) -> tuple[bytes, str]:
         """GET a file route; follow the ``{"download_url"}`` pointer production answers for cloud storage, without the key."""
-        resp = self._http.get(path)
+        resp = self._request("GET", path)
         self._raise(resp)
         if resp.headers.get("content-type", "").startswith("application/json"):
             data = _body(resp)
@@ -277,7 +492,7 @@ class SDCStudioClient:
         return self._get("/api/v1/auth/modeler/")
 
     def set_default_project(self, project_ct_id: str) -> dict[str, Any]:
-        resp = self._http.patch("/api/v1/auth/modeler/update/", json={"project_ct_id": project_ct_id})
+        resp = self._request("PATCH", "/api/v1/auth/modeler/update/", json_body={"project_ct_id": project_ct_id})
         self._raise(resp)
         return _body(resp)
 
@@ -293,24 +508,82 @@ class SDCStudioClient:
         self.set_default_project(project["ct_id"])
         return project["ct_id"]
 
+    def project(self, ct_id: str) -> dict[str, Any]:
+        """One project the key's user can see: its name, ``is_public`` and ``my_role`` in its team."""
+        return self._get(f"/api/v1/dmgen/projects/{segment(ct_id, 'project')}/")
+
+    def projects_you_are_in(self) -> list[dict[str, Any]]:
+        """The projects the user owns or is on the team of; never public projects of other people."""
+        body = self._get("/api/v1/dmgen/projects/", scope="owned_or_team", page_size=100)
+        rows = body.get("results") if isinstance(body, dict) else body
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+    # ------------------------------------------------------------------ ontologies (key; free)
+
+    def ontologies(self, *, held: str | None = None, project: str | None = None, page: int = 1) -> dict[str, Any]:
+        """One page of ontologies: ``held="me"`` for the user's own, ``project`` for those attached to one."""
+        return self._get("/api/v1/dmgen/ontologies/", held=held, project=project, page=page)
+
+    def ontology(self, ct_id: str) -> dict[str, Any]:
+        return self._get(f"/api/v1/dmgen/ontologies/{segment(ct_id)}/")
+
+    def download_ontology(self, ct_id: str) -> tuple[bytes, str]:
+        """The stored file and its name."""
+        return self._fetch_bytes(f"/api/v1/dmgen/ontologies/{segment(ct_id)}/file/")
+
+    def upload_ontology(self, fields: dict[str, str], filename: str, content: bytes, media_type: str) -> dict[str, Any]:
+        """Store an ontology (``sdcmodeler.ontologies`` checks and plans it first). ``is_public`` is refused here:
+        making an ontology public is a person's act in SDCStudio."""
+        if "is_public" in fields:
+            raise ValueError("sdcmodeler uploads private ontologies only.")
+        return self._send_file("/api/v1/dmgen/ontologies/", fields, filename, content, media_type)
+
+    def replace_ontology_file(self, ct_id: str, filename: str, content: bytes, media_type: str) -> dict[str, Any]:
+        return self._send_file(f"/api/v1/dmgen/ontologies/{segment(ct_id)}/replace-file/", {}, filename, content, media_type)
+
+    def attach_ontology(self, ct_id: str, project: str) -> dict[str, Any]:
+        return self._post(f"/api/v1/dmgen/ontologies/{segment(ct_id)}/projects/", {"project": segment(project, "project")})
+
+    def _send_file(self, path: str, fields: dict[str, str], filename: str, content: bytes, media_type: str) -> Any:
+        """A multipart request. It is free, so it never waits for an approval and never carries one."""
+        resp = self._http.post(path, data=fields, files={"file": (filename, content, media_type)})
+        self._raise(resp)
+        return _body(resp)
+
     def wallet(self) -> dict[str, Any]:
         """``balance_credits`` and the auto-reload settings. Credits, at 1,000 per dollar."""
+        if not self.billing:
+            raise SDCStudioError(404, {"error": "This SDCStudio does not bill: there is no wallet."},
+                                 "This SDCStudio does not bill: there is no wallet. key() shows this key's policy.")
         return self._get("/api/v1/wallet/")
 
+    def key(self) -> dict[str, Any] | None:
+        """This key's policy (``key_policy()``), the counterpart of ``wallet()`` on a deployment that does not bill."""
+        return self.key_policy()
+
+    def _refuse_when_not_billing(self, what: str) -> None:
+        if not self.billing:
+            raise ConfigurationError(f"{what} is not offered by an SDCStudio that does not bill (SDCSTUDIO_BILLING=false).")
+
     def key_policy(self) -> dict[str, Any] | None:
-        """This key's own row from the key list (scopes, spend_limit_credits, spent_credits, expires_at), or None without a key."""
+        """
+        This key's own row from the key list (type, scopes, spend_limit_credits, spent_credits, auto_spend, expires_at),
+        or None without a key. ``type`` is ``build``, ``run``, or None for a key from before SDCStudio 4.34.0. The row is
+        the one whose ``prefix``, at whatever length the server shows it, starts this key.
+        """
         if not self.api_key:
             return None
-        prefix = self.api_key[:KEY_PREFIX_SHOWN]
         for row in self._get("/api/v1/auth/api-tokens/").get("tokens", []):
-            if row.get("prefix") == prefix:
+            prefix = row.get("prefix")
+            if isinstance(prefix, str) and prefix and self.api_key.startswith(prefix):
                 return row
         return None
 
     # ------------------------------------------------------------------ building
 
     def estimate(self, tree: dict[str, Any], title: str = "", *, allow_retired: bool = False,
-                 deliver: list[str] | None = None, publish: bool = True, generate: bool = True) -> dict[str, Any]:
+                 deliver: list[str] | None = None, publish: bool = True, generate: bool = True,
+                 project: str = "") -> dict[str, Any]:
         """
         What the assembly would reuse, mint and cost.
 
@@ -331,7 +604,10 @@ class SDCStudioClient:
         ``estimate_id`` covers both (SDCStudio 4.30.13), so ``assemble`` must be called with the same
         ``publish`` and ``generate``. A default run's ``estimate_id`` is unchanged.
         """
-        local = pricing.estimate_tree(tree, title, deliver, publish, generate)
+        if not self.billing:
+            return self._unbilled_estimate(tree, title, allow_retired=allow_retired, deliver=deliver,
+                                           publish=publish, generate=generate, project=project)
+        local = pricing.estimate_tree(tree, title, deliver, publish, generate, project)
         if not self.api_key:
             local["source"] = "local"
             return local
@@ -340,11 +616,13 @@ class SDCStudioClient:
             payload["allow_retired"] = True
         if deliver:
             payload["deliver"] = list(deliver)
+        if project:
+            payload["project"] = project
         if not publish:
             payload["publish"] = False
         if not generate or not publish:
             payload["generate"] = False
-        resp = self._http.post("/api/v1/dmgen/assemble/estimate/", json=payload)
+        resp = self._request("POST", "/api/v1/dmgen/assemble/estimate/", json_body=payload)
         if resp.status_code == 404:
             local["source"] = "local"
             return local
@@ -353,10 +631,48 @@ class SDCStudioClient:
         server["source"] = "server"
         return server
 
+    def _unbilled_estimate(self, tree: dict[str, Any], title: str, *, allow_retired: bool, deliver: list[str] | None,
+                           publish: bool, generate: bool, project: str) -> dict[str, Any]:
+        """The estimate of a deployment that does not bill: counts, problems, the share reused, the estimate_id.
+
+        Its ``estimate_id`` covers the title and the tree only, which is what such a deployment computes (it has no
+        project choice and no deliverables). An answer that names a price is refused: the setting says this deployment
+        does not bill, so a price means the setting is wrong, and the money checks stay on.
+        """
+        if deliver:
+            raise ConfigurationError("Deliverables in one run are not offered by an SDCStudio that does not bill; "
+                                     "build, then fetch the package or application.")
+        if project:
+            raise ConfigurationError("An SDCStudio that does not bill builds into the key owner's default project; "
+                                     "it takes no project.")
+        if not self.api_key:
+            return unbilled_local_estimate(tree, title)
+        payload: dict[str, Any] = {"title": title, "data": tree}
+        if allow_retired:
+            payload["allow_retired"] = True
+        if not publish:
+            payload["publish"] = False
+        if not generate or not publish:
+            payload["generate"] = False
+        resp = self._request("POST", "/api/v1/dmgen/assemble/estimate/", json_body=payload)
+        if resp.status_code == 404:
+            return unbilled_local_estimate(tree, title)
+        self._raise(resp)
+        server = _body(resp)
+        if not isinstance(server, dict) or server.get("billing") != "none" or any(
+                k in server for k in ("total_credits", "mint_credits", "publish_credits", "wallet")):
+            raise ConfigurationError(
+                f"{self.base_url} answered with a price, but SDCSTUDIO_BILLING=false says it does not bill. Nothing was "
+                "built. Unset SDCSTUDIO_BILLING to use this SDCStudio with its money checks."
+            )
+        server["source"] = "server"
+        return server
+
     def assemble(self, title: str, tree: dict[str, Any], *, description: str = "",
                  contextual: dict | None = None, allow_retired: bool = False,
                  estimate_id: str | None = None, publish: bool = True, generate: bool = True,
-                 deliver: list[str] | None = None, expected_total_credits: int | None = None) -> dict[str, Any]:
+                 deliver: list[str] | None = None, expected_total_credits: int | None = None,
+                 project: str = "") -> dict[str, Any]:
         """
         POST ``/api/v1/dmgen/assemble/``.
 
@@ -380,6 +696,9 @@ class SDCStudioClient:
         would cost more before anything is funded (409 ``cost_above_expected``, raised as ``AssemblyRefused``).
         An older server ignores it.
         """
+        if not self.billing and (deliver or project or expected_total_credits is not None):
+            raise ConfigurationError("An SDCStudio that does not bill takes no deliverables, project or total: "
+                                     "it builds into the key owner's default project and charges nothing.")
         # assemble/ needs the Modeler's default project and answers 400 without one;
         # the PRD's "default project created on first use" (3.1.4) is done here,
         # once per client, until the server does it.
@@ -399,13 +718,15 @@ class SDCStudioClient:
             payload["estimate_id"] = estimate_id
         if deliver:
             payload["deliver"] = list(deliver)
+        if project:   # the ct_id the estimate was made with (SDCStudio 4.33.0; remote MCP PRD 3.19)
+            payload["project"] = project
         if expected_total_credits is not None:
             payload["expected_total_credits"] = int(expected_total_credits)
         if not publish:
             payload["publish"] = False
         if not generate or not publish:
             payload["generate"] = False
-        resp = self._http.post("/api/v1/dmgen/assemble/", json=payload)
+        resp = self._request("POST", "/api/v1/dmgen/assemble/", json_body=payload)
         if resp.status_code == 409:
             body = _body(resp)
             if isinstance(body, dict) and body.get("error_type") == "cost_above_expected":
@@ -442,7 +763,7 @@ class SDCStudioClient:
         return payload
 
     def _translate_post(self, path: str, payload: dict[str, Any]) -> Any:
-        resp = self._http.post(path, json=payload)
+        resp = self._request("POST", path, json_body=payload)
         if resp.status_code == 404 and not isinstance(_body(resp), dict):
             raise SDCStudioError(404, _body(resp), "This deployment does not translate (needs SDCStudio 4.28.0).")
         body = _body(resp)
@@ -464,6 +785,7 @@ class SDCStudioClient:
         ``funding``, ``auto_spend``, ``within_key_limit`` and ``problems``. ``project`` defaults, on the server,
         to the caller's default project. Needs a key; there is no local estimate.
         """
+        self._refuse_when_not_billing("Translation")
         if not self.api_key:
             raise ValueError("Translating needs an API key (SDCSTUDIO_API_KEY).")
         return self._translate_post("/api/v1/dmgen/translate/estimate/",
@@ -481,6 +803,7 @@ class SDCStudioClient:
         ``job_ct_id``; poll it with ``job_status`` or ``wait_for_job``. ``publish=False`` makes drafts only, for
         review. A 409 is ``TranslationRefused``. Pass the ``estimate_id`` the person saw, with the same arguments.
         """
+        self._refuse_when_not_billing("Translation")
         payload = self._translate_payload(source, language, project, publish)
         if estimate_id:
             payload["estimate_id"] = estimate_id
@@ -566,7 +889,7 @@ class SDCStudioClient:
         what the server reported, or None when it streamed the file without saying.
         """
         route = "download_app" if profile == "lightweight" else "download_enterprise_app"
-        resp = self._http.get(f"/api/v1/dmgen/dms/{segment(ct_id)}/{route}/")
+        resp = self._request("GET", f"/api/v1/dmgen/dms/{segment(ct_id)}/{route}/")
         self._raise(resp)
         charged: bool | None = None
         if resp.headers.get("content-type", "").startswith("application/json"):
