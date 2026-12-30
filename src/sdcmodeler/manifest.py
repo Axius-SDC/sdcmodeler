@@ -384,6 +384,66 @@ for _tool in TOOLS:
         _tool["description"] += RESULT_TEXT_SENTENCE
 
 
+#: Private ontologies (4.15.0): the same with and without billing, since they are free. The instructions do not name
+#: them, because a server that takes its instructions from here may not serve them.
+_CONFIRM_ONTOLOGY = (
+    " Nothing is sent until confirm is true: the first call answers with a summary for the person; show it, and call "
+    "again with the same arguments and confirm true after they agree. Free."
+)
+_CONFIRM_INPUT = {"type": "boolean", "default": False, "description": "True only after the person agreed to the summary."}
+_ONTOLOGY_FILE = {"type": "string", "description": (
+    "A .ttl or .nt file, relative to the server's output directory and inside it (a path outside it is refused; the "
+    "server is started with --output-dir at or above the file).")}
+_ONTOLOGY_PROJECT = {"type": "string", "description": (
+    "The ct_id of the project, as the person named it: everyone on its team can then read the ontology. Without it the "
+    "answer lists the person's projects. Never choose one yourself.")}
+ONTOLOGY_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "list_ontologies",
+        "description": (
+            "The ontologies the person holds in SDCStudio, or with project those attached to it: ct_id, abbreviation, "
+            "namespace, the projects that use each, and its status (triplestore: its terms can be found). Free."),
+        "inputSchema": {"type": "object", "properties": {
+            "project": {"type": "string", "description": "Optional: a project's ct_id."}}},
+    },
+    {
+        "name": "upload_ontology",
+        "description": (
+            "Upload an ontology file (Turtle or N-Triples, at most 10 MB) as a private ontology and attach it to a "
+            "project, so components built there can link to its terms. It is always private; making one public is done "
+            "in SDCStudio. Never upload a column map: it names the person's databases and columns." + _CONFIRM_ONTOLOGY),
+        "inputSchema": {"type": "object", "properties": {
+            "file": _ONTOLOGY_FILE,
+            "namespace_abbrev": {"type": "string", "description": "A short name for the namespace, at most 15 characters."},
+            "namespace_uri": {"type": "string", "description": "The address the terms start with, usually ending in # or /. Read it from the file; never invent one."},
+            "project": _ONTOLOGY_PROJECT,
+            "description": {"type": "string"},
+            "confirm": _CONFIRM_INPUT,
+        }, "required": ["file", "namespace_abbrev", "namespace_uri"]},
+    },
+    {
+        "name": "replace_ontology",
+        "description": (
+            "Give an ontology a new file. Every project that uses it gets the new file at once. SDCStudio does not keep "
+            "the present file, so it is saved beside the new one first (saved_copy), and nothing is replaced when that "
+            "fails. SDCStudio does not say which terms the new file no longer has." + _CONFIRM_ONTOLOGY),
+        "inputSchema": {"type": "object", "properties": {
+            "ct_id": {"type": "string", "description": "The ontology, from list_ontologies."},
+            "file": _ONTOLOGY_FILE, "confirm": _CONFIRM_INPUT}, "required": ["ct_id", "file"]},
+    },
+    {
+        "name": "attach_ontology",
+        "description": "Let another project use an ontology the person holds." + _CONFIRM_ONTOLOGY,
+        "inputSchema": {"type": "object", "properties": {
+            "ct_id": {"type": "string", "description": "The ontology, from list_ontologies."},
+            "project": _ONTOLOGY_PROJECT, "confirm": _CONFIRM_INPUT}, "required": ["ct_id"]},
+    },
+]
+for _tool in ONTOLOGY_TOOLS:
+    _tool["description"] += RESULT_TEXT_SENTENCE
+TOOLS += ONTOLOGY_TOOLS
+
+
 # ---------------------------------------------------------------------------------------------- no billing
 
 #: The server instructions for an SDCStudio that does not bill (``SDCSTUDIO_BILLING=false``): nothing is priced, and
@@ -502,6 +562,7 @@ NO_BILLING_TOOLS: list[dict[str, Any]] = [
 for _tool in NO_BILLING_TOOLS:
     if _tool["name"] in ("estimate_model", "build_model", "job_status", "add_supabase_kit", "key"):
         _tool["description"] += RESULT_TEXT_SENTENCE
+NO_BILLING_TOOLS += ONTOLOGY_TOOLS
 
 
 # ---------------------------------------------------------------------------------------------- catalog text
@@ -665,11 +726,11 @@ FIELD_SHAPES: dict[str, Callable[[str], bool]] = {
         "job_ct_id", "task_id", "estimate_id", "superseded_by", "successor", "type", "kind", "data_type",
         "component_type", "mode", "status", "item", "scope", "scopes", "language", "lang", "source", "project",
         "deliver", "error_type", "blocked_reason", "infer", "hold", "generator", "authorized_by", "parent_cluster",
-        "billing",
+        "billing", "held_by",
     ), _pattern(_ID)),
     **dict.fromkeys(("url", "job_url", "model_url", "bench_url", "catalog_url", "package_url", "download",
                      "wallet_url"), _route),
-    **dict.fromkeys(("created", "updated", "retired_at", "published_at"), _pattern(_TIME)),
+    **dict.fromkeys(("created", "updated", "retired_at", "published_at", "uploaded_at", "file_replaced_at"), _pattern(_TIME)),
     **dict.fromkeys(("amount_usd", "monthly_max_usd", "remaining_this_month_usd", "reload_total_usd", "total_usd",
                      "estimated_cost"), _pattern(_MONEY)),
     "path": _pattern(_PATH),

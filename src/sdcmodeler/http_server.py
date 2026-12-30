@@ -15,7 +15,8 @@
 - One endpoint, ``POST /mcp``, answering each request with one JSON object (no SSE stream: ``GET`` gets 405).
 
 Tools that write files (download_package, generate_app, add_supabase_kit, build_and_deliver) write on the machine
-running this server, inside its ``--output-dir``.
+running this server, inside its ``--output-dir``. upload_ontology and replace_ontology read their file there, and
+refuse when the server listens on a network address.
 """
 from __future__ import annotations
 
@@ -268,6 +269,7 @@ def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *, allow_origins: 
     settings = Settings(host, port, check_origins(allow_origins or []), expose,
                         client_factory or (lambda key: SDCStudioClient(base_url=base_url, api_key=key, billing=True)))
     mcp_server._http_mode = True
+    mcp_server._exposed = not is_loopback(host)
     mcp_server._wait_timeout = float(wait_seconds)
     server_class = _Server
     if ":" in host.strip("[]"):

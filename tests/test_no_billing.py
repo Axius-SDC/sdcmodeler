@@ -240,14 +240,14 @@ def test_no_money_words_in_anything_the_no_billing_server_says():
 
 
 def test_the_billed_server_is_unchanged(monkeypatch):
-    """With the setting unset the tools, the instructions and the manifest are 4.13.1's."""
+    """With the setting unset the tools, the instructions and the manifest are those of the billed server."""
     monkeypatch.delenv("SDCSTUDIO_BILLING", raising=False)
     server.configure(SDCStudioClient("https://sdcstudio.test.local", KEY))
     try:
         assert tools_listed() is TOOLS
         r = server._handle_request({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})["result"]
         assert r["instructions"] == instructions("https://sdcstudio.test.local", True)
-        assert manifest_hash() == "sha256:931a4001a13110cea01d1ae5f81d84208453bc9ac26cca50d279e1108687851f"
+        assert manifest_hash() == "sha256:cd815de37bf90093f5c8c30d2b8ea41917ca40e0f10503b3789b879aa9bbe02a"
     finally:
         server._client = None
 
