@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from sdcmodeler import http_server
-from tests.conftest import KEY
+from sdcmodeler import http_server, mcp_server
+from tests.conftest import DEFAULT_PROJECT, KEY
 from tests.test_http import INIT, KEY_B, TREE, post, served  # noqa: F401  (served is a fixture)
 
 MODERN = "2026-07-28"
@@ -65,7 +65,7 @@ def test_tools_list_in_both_eras_is_the_same_list(served):
     client, _ = served()
     new = send(client, modern("tools/list")).json()["result"]
     old = post(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()["result"]
-    assert new["tools"] == old["tools"] and len(new["tools"]) == 13
+    assert new["tools"] == old["tools"] and {t["name"] for t in new["tools"]} == set(mcp_server.TOOL_HANDLERS)
     assert new["resultType"] == "complete" and new["ttlMs"] == http_server.LIST_TTL_MS and new["cacheScope"] == "public"
     assert SERVER_INFO in new["_meta"]
     assert set(old) == {"tools"}   # the handshake era's answer is unchanged
@@ -201,7 +201,7 @@ def test_a_notification_runs_nothing(served, fake):
 def test_an_estimate_from_either_era_binds_the_build_in_the_other_to_the_same_key(served, fake):
     client, _ = served()
     est = text_of(post(client, legacy_call("estimate_model", {"title": "Vitals", "tree": TREE})).json()["result"])
-    build = {"estimate_id": est["estimate_id"], "title": "Vitals", "tree": TREE}
+    build = {"estimate_id": est["estimate_id"], "title": "Vitals", "tree": TREE, "project": DEFAULT_PROJECT}
     refused = send(client, call("build_model", build), key=KEY_B).json()["result"]
     assert refused["isError"] and "needs the estimate_id" in refused["content"][0]["text"]
     assert not [c for c in fake.calls if c.url.path == "/api/v1/dmgen/assemble/"]
@@ -210,15 +210,37 @@ def test_an_estimate_from_either_era_binds_the_build_in_the_other_to_the_same_ke
 
     est = text_of(send(client, call("estimate_model", {"title": "Vitals", "tree": TREE})).json()["result"])
     refused = post(client, legacy_call("build_model", {**build, "estimate_id": est["estimate_id"]}), key=KEY_B).json()
-    assert refused["result"]["isError"]
+    assert refused["result"]["isError"] and "needs the estimate_id" in refused["result"]["content"][0]["text"]
 
 
 def test_a_build_without_the_shown_estimate_is_refused_in_both_eras(served, fake):
     client, _ = served()
-    args = {"title": "Vitals", "tree": TREE}
-    assert send(client, call("build_model", args)).json()["result"]["isError"]
-    assert post(client, legacy_call("build_model", args)).json()["result"]["isError"]
+    args = {"title": "Vitals", "tree": TREE, "project": DEFAULT_PROJECT}
+    for answer in (send(client, call("build_model", args)), post(client, legacy_call("build_model", args))):
+        result = answer.json()["result"]
+        assert result["isError"] and "`estimate_id` is required" in result["content"][0]["text"]
     assert not [c for c in fake.calls if c.url.path == "/api/v1/dmgen/assemble/"]
+
+
+def test_a_build_without_a_confirmed_project_is_refused_in_both_eras(served, fake):
+    client, _ = served()
+    est = text_of(send(client, call("estimate_model", {"title": "Vitals", "tree": TREE})).json()["result"])
+    args = {"estimate_id": est["estimate_id"], "title": "Vitals", "tree": TREE}
+    for answer in (send(client, call("build_model", args)), post(client, legacy_call("build_model", args))):
+        result = answer.json()["result"]
+        assert result["isError"] and "Send project" in result["content"][0]["text"]
+    assert not [c for c in fake.calls if c.url.path == "/api/v1/dmgen/assemble/"]
+
+
+def test_a_server_open_to_a_network_reads_no_file_in_either_era(served, fake, tmp_path, monkeypatch):
+    client, _ = served()
+    monkeypatch.setattr(mcp_server, "_exposed", True)
+    (tmp_path / "terms.ttl").write_text("<https://example.com/a> <https://example.com/b> <https://example.com/c> .")
+    args = {"file": "terms.ttl", "name": "Terms", "project": DEFAULT_PROJECT}
+    for answer in (send(client, call("upload_ontology", args)), post(client, legacy_call("upload_ontology", args))):
+        result = answer.json()["result"]
+        assert result["isError"] and "does not read files" in result["content"][0]["text"]
+    assert fake.calls == []
 
 
 @pytest.mark.parametrize("value, decoded", [

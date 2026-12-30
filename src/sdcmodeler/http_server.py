@@ -229,7 +229,7 @@ def dispatch_modern(message: dict, params: dict) -> dict:
     else:
         if method == "tools/call":
             name = params.get("name")
-            if not isinstance(name, str) or name not in mcp_server.TOOL_HANDLERS:
+            if not isinstance(name, str) or name not in mcp_server._tables(mcp_server.get_client())[1]:
                 raise RpcError(-32602, f"Unknown tool: {str(name)[:80]}")
         response = mcp_server._handle_request(message)
         if response is None or "error" in response:   # never None for a request; an error passes through as it is
