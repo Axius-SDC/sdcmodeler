@@ -4,7 +4,9 @@ All notable changes to `sdcmodeler` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/); versions carry the leading 4
 of the SDC4 reference model.
 
-## [Unreleased]
+## [4.15.0] - 2026-12-30
+
+Upload your own ontology from the terminal or through an assistant.
 
 ### Added
 - Private ontologies, so the components you build can link to your own terms. All of it is free:
