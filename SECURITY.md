@@ -26,6 +26,16 @@ used, and a request without a key gets 401. On loopback the `Host` header must
 name the loopback address; a request whose `Origin` is not listed with
 `--allow-origin` gets 403, and `*` is refused.
 
+It serves MCP 2026-07-28 statelessly beside the 2025-11-25 handshake. The
+era is read from each request and decides only the protocol's shape: both
+eras reach the same tools under the same estimate, key-limit and never-pay
+rules, the key is checked before the era, and no rule keys on a header the
+client sent. In 2026-07-28 a request whose `MCP-Protocol-Version`,
+`Mcp-Method` or `Mcp-Name` header is missing or does not match its body is
+refused with 400 before anything runs. A notification runs nothing. No
+session id is minted, and the server asks the client for nothing (no
+elicitation, no tasks).
+
 On either transport the server is designed for a caller it does not trust,
 and for answers from SDCStudio that it does not trust either:
 
