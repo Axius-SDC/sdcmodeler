@@ -25,6 +25,8 @@ of the SDC4 reference model.
 - Over HTTP, a notification (a message without an `id`) is accepted with 202 and runs nothing; a `tools/call` sent as
   a notification no longer runs the tool.
 - The CORS preflight allows the `Mcp-Method` and `Mcp-Name` headers.
+- The MCP registry entry says what `sdcmodeler` is for in plain words: "Design data models with your coding agent:
+  field meanings, units and validation rules built in."
 
 The stdio server and the manifest hash are unchanged.
 
