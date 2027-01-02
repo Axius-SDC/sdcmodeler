@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Axius-SDC/sdcmodeler",
-  "description": "The modeler's client for SDCStudio: search the catalog, estimate, assemble and publish SDC4 models.",
+  "description": "Design data models with your coding agent: field meanings, units and validation rules built in.",
   "repository": {
     "url": "https://github.com/Axius-SDC/sdcmodeler",
     "source": "github"
