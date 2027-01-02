@@ -4,6 +4,36 @@ All notable changes to `sdcmodeler` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/); versions carry the leading 4
 of the SDC4 reference model.
 
+## [Unreleased]
+
+## [4.16.0] - 2027-01-02
+
+The HTTP server also speaks the newer MCP protocol version, 2026-07-28.
+
+### Added
+- **`sdcmodeler mcp --http` serves MCP 2026-07-28 as well**, statelessly, beside the 2025-11-25 handshake, on the same
+  `/mcp`. The era is read from each request's `_meta`.
+  - `server/discover`, `tools/list` with `ttlMs` and `cacheScope`, and `tools/call`; every result carries
+    `resultType` and `serverInfo` in `_meta`.
+  - `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` must match the body (400, `HeaderMismatch` -32020; a Base64
+    sentinel `Mcp-Name` is decoded first). An unsupported version gets 400, -32022, with the supported list; missing
+    client capabilities get 400, -32602; an unknown method gets 404, -32601; an unknown tool gets -32602.
+  - One policy below both eras: both call the same tool handlers, so an estimate binds a build to the same key in
+    either era. Every lock-down stays (127.0.0.1 by default, the caller's key on every request and checked first,
+    `Origin` checked, no wildcard CORS, `--expose`). No session id; `GET` and `DELETE` get 405.
+  - No elicitation and no tasks: a spending tool still takes the shown `estimate_id`.
+
+### Changed
+- Over HTTP, an unknown `MCP-Protocol-Version` on a 2025-11-25 request is refused with -32022 and the supported list
+  (was -32600), and the error carries the request id.
+- Over HTTP, a notification (a message without an `id`) is accepted with 202 and runs nothing; a `tools/call` sent as
+  a notification no longer runs the tool.
+- The CORS preflight allows the `Mcp-Method` and `Mcp-Name` headers.
+- The MCP registry entry says what `sdcmodeler` is for in plain words: "Design data models with your coding agent:
+  field meanings, units and validation rules built in."
+
+The stdio server and the manifest hash are unchanged.
+
 ## [4.15.0] - 2026-12-30
 
 Upload your own ontology from the terminal or through an assistant.
