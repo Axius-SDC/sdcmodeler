@@ -6,6 +6,10 @@ of the SDC4 reference model.
 
 ## [Unreleased]
 
+## [4.16.0] - 2027-01-02
+
+The HTTP server also speaks the newer MCP protocol version, 2026-07-28.
+
 ### Added
 - **`sdcmodeler mcp --http` serves MCP 2026-07-28 as well**, statelessly, beside the 2025-11-25 handshake, on the same
   `/mcp`. The era is read from each request's `_meta`.
